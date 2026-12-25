@@ -290,80 +290,91 @@ def _resolve_champion_path(asset_dir: Path, meta: dict[str, Any]) -> Path | None
     return None
 
 
-def _run_cli_prompt(cli_name: str, prompt: str, timeout: int = 120) -> tuple[str, float]:
+def _run_cli_prompt(
+    cli_name: str,
+    prompt: str,
+    timeout: int = 120,
+    isolated: bool = False,
+) -> tuple[str, float]:
     """Run a single headless prompt via a local authenticated AI CLI."""
     start = time.monotonic()
-    if cli_name == "claude":
-        cmd = ["claude", "-p"]
-        proc = subprocess.run(
-            cmd,
-            input=prompt,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-        elapsed = time.monotonic() - start
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            raise RuntimeError(f"claude failed (exit {proc.returncode}): {err}")
-        return proc.stdout.strip(), elapsed
+    with tempfile.TemporaryDirectory() as tmp_cwd:
+        run_cwd = tmp_cwd if isolated else None
 
-    if cli_name == "codex":
-        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
-            out_path = Path(tmp.name)
-        try:
-            cmd = [
-                "codex",
-                "exec",
-                "--skip-git-repo-check",
-                "--ephemeral",
-                "--sandbox",
-                "read-only",
-                "-o",
-                str(out_path),
-                "-",
-            ]
+        if cli_name == "claude":
+            cmd = ["claude", "-p"]
             proc = subprocess.run(
                 cmd,
                 input=prompt,
                 text=True,
                 capture_output=True,
+                cwd=run_cwd,
                 timeout=timeout,
                 check=False,
             )
             elapsed = time.monotonic() - start
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout).strip()
-                raise RuntimeError(f"codex failed (exit {proc.returncode}): {err}")
-            text = out_path.read_text(encoding="utf-8").strip() if out_path.exists() else ""
-            if not text:
-                text = proc.stdout.strip()
-            return text, elapsed
-        finally:
-            if out_path.exists():
-                out_path.unlink()
+                raise RuntimeError(f"claude failed (exit {proc.returncode}): {err}")
+            return proc.stdout.strip(), elapsed
 
-    if cli_name == "antigravity":
-        cmd = [
-            "agy",
-            "--disable-slash-commands",
-            "--output-format",
-            "text",
-            f"-p={prompt}",
-        ]
-        proc = subprocess.run(
-            cmd,
-            text=True,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-        elapsed = time.monotonic() - start
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
-        return proc.stdout.strip(), elapsed
+        if cli_name == "codex":
+            with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
+                out_path = Path(tmp.name)
+            try:
+                cmd = [
+                    "codex",
+                    "exec",
+                    "--skip-git-repo-check",
+                    "--ephemeral",
+                    "--sandbox",
+                    "read-only",
+                ]
+                if isolated:
+                    cmd.extend(["--ignore-user-config", "--ignore-rules"])
+                cmd.extend(["-o", str(out_path), "-"])
+                proc = subprocess.run(
+                    cmd,
+                    input=prompt,
+                    text=True,
+                    capture_output=True,
+                    cwd=run_cwd,
+                    timeout=timeout,
+                    check=False,
+                )
+                elapsed = time.monotonic() - start
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout).strip()
+                    raise RuntimeError(f"codex failed (exit {proc.returncode}): {err}")
+                text = out_path.read_text(encoding="utf-8").strip() if out_path.exists() else ""
+                if not text:
+                    text = proc.stdout.strip()
+                return text, elapsed
+            finally:
+                if out_path.exists():
+                    out_path.unlink()
+
+        if cli_name == "antigravity":
+            cmd = [
+                "agy",
+                "--disable-slash-commands",
+                "--output-format",
+                "text",
+                f"-p={prompt}",
+            ]
+            proc = subprocess.run(
+                cmd,
+                text=True,
+                capture_output=True,
+                cwd=run_cwd,
+                timeout=timeout,
+                check=False,
+            )
+            elapsed = time.monotonic() - start
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout).strip()
+                raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
+            return proc.stdout.strip(), elapsed
 
     raise ValueError(f"Unsupported CLI backend: {cli_name}")
 
@@ -488,7 +499,9 @@ def _run_arena_cli(
             user_input = case.get("input", "")
             full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
             print(f"  Running {cid} × {case_id}...", flush=True)
-            output, latency = _run_cli_prompt(cli_name, full_prompt, timeout=120)
+            output, latency = _run_cli_prompt(
+                cli_name, full_prompt, timeout=120, isolated=(cid == "bare")
+            )
             grade = _grade_output(cli_name, case, output)
             print(
                 f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s] {grade['reason']}",
@@ -534,8 +547,8 @@ def _run_arena_cli(
         verdict = f"CHAMPION EFFECTIVE (Champion {champ_score:.1f} vs Bare {bare_score:.1f}, Δ={delta:+.1f})"
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    result_path = REPORTS_DIR / f"{args.name}-{args.split}-result.json"
-    report_path = REPORTS_DIR / f"{args.name}-{args.split}-report.md"
+    result_path = REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-result.json"
+    report_path = REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-report.md"
 
     payload = {
         "asset": args.name,
