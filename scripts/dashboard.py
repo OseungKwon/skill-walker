@@ -578,8 +578,44 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
     }}
 
     .detail-reason {{
-      margin: 0 0 10px;
+      margin: 10px 0 0;
       font-size: 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }}
+
+    .io-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-block-end: 10px;
+    }}
+
+    .io-block {{
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }}
+
+    .io-label {{
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+    }}
+
+    .io-text {{
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      font-size: 0.85rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
     }}
 
     pre {{
@@ -1060,7 +1096,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
 
         // Per-case inspector
         const iCard = el("section", {{ class: "card" }});
-        iCard.appendChild(el("h2", null, "케이스별 출력 및 채점 사유"));
+        iCard.appendChild(el("h2", null, "케이스별 실행 결과 및 채점"));
         const acc = el("div", {{ class: "accordion" }});
         details.forEach(d => {{
           const det = el("details", {{ id: "detail-" + d.case_id + "-" + d.candidate }});
@@ -1073,8 +1109,34 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
           const body = el("div", {{ class: "detail-body" }});
           body.appendChild(el("p", {{ class: "detail-meta" }},
             "Latency: " + Number(d.latency || 0).toFixed(1) + "s · Output: " + Number(d.chars || 0).toLocaleString() + " chars"));
-          body.appendChild(el("p", {{ class: "detail-reason" }}, "채점 사유: " + (d.reason || "-")));
-          body.appendChild(el("pre", null, d.output || ""));
+
+          if (d.input || d.expected) {{
+            const ioGrid = el("div", {{ class: "io-grid" }});
+            if (d.input) {{
+              const inBlock = el("div", {{ class: "io-block" }});
+              inBlock.appendChild(el("div", {{ class: "io-label" }}, "입력 (Input)"));
+              inBlock.appendChild(el("pre", null, d.input));
+              ioGrid.appendChild(inBlock);
+            }}
+            if (d.expected) {{
+              const expBlock = el("div", {{ class: "io-block" }});
+              expBlock.appendChild(el("div", {{ class: "io-label" }}, "기대 기준 (Expected)"));
+              expBlock.appendChild(el("p", {{ class: "io-text" }}, d.expected));
+              ioGrid.appendChild(expBlock);
+            }}
+            body.appendChild(ioGrid);
+          }}
+
+          const outBlock = el("div", {{ class: "io-block" }});
+          outBlock.appendChild(el("div", {{ class: "io-label" }}, "실제 실행 출력 (Actual Output)"));
+          outBlock.appendChild(el("pre", null, d.output || ""));
+          body.appendChild(outBlock);
+
+          const judgeLine = el("p", {{ class: "detail-reason" }});
+          judgeLine.appendChild(el("span", {{ class: "badge " + cls }}, d.score + " " + (d.pass ? "PASS" : "FAIL")));
+          judgeLine.appendChild(document.createTextNode("채점 사유: " + (d.reason || "-")));
+          body.appendChild(judgeLine);
+
           det.appendChild(body);
           acc.appendChild(det);
         }});

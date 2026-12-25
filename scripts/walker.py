@@ -623,6 +623,9 @@ def _run_arena_cli(
                 {
                     "candidate": cid,
                     "case_id": case_id,
+                    "input": user_input,
+                    "expected": case.get("expected", ""),
+                    "rubric": case.get("rubric", ""),
                     "output": output,
                     "latency": latency,
                     "chars": len(output),
@@ -1383,6 +1386,7 @@ def cmd_view(args: argparse.Namespace) -> int:
         if not data:
             continue
         asset_name = str(data.get("asset", "")).strip()
+        split_name = str(data.get("split", "holdout")).strip() or "holdout"
         data["report_file"] = rf.name
         data["updated_at"] = dt.datetime.fromtimestamp(rf.stat().st_mtime).strftime(
             "%Y-%m-%d %H:%M"
@@ -1390,6 +1394,23 @@ def cmd_view(args: argparse.Namespace) -> int:
         diffs: dict[str, list[str]] = {}
         if asset_name:
             asset_dir = ASSETS_DIR / asset_name
+            eval_path = asset_dir / "evals" / f"{split_name}.yaml"
+            if eval_path.is_file():
+                case_map = {
+                    c.get("id", ""): c for c in parse_eval_cases_yaml(eval_path) if c.get("id")
+                }
+                for detail in data.get("details", []):
+                    if not isinstance(detail, dict):
+                        continue
+                    src_case = case_map.get(str(detail.get("case_id", "")))
+                    if src_case is None:
+                        continue
+                    if not detail.get("input"):
+                        detail["input"] = src_case.get("input", "")
+                    if not detail.get("expected"):
+                        detail["expected"] = src_case.get("expected", "")
+                    if not detail.get("rubric"):
+                        detail["rubric"] = src_case.get("rubric", "")
             meta_path = asset_dir / "meta.yaml"
             candidates_dir = asset_dir / "candidates"
             if meta_path.is_file() and candidates_dir.is_dir():
