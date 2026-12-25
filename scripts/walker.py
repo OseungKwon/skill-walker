@@ -513,7 +513,14 @@ def _read_inbox_lines() -> list[str]:
 def _latest_radar_pattern() -> tuple[Path | None, str]:
     if not RADAR_PATTERNS_DIR.exists():
         return None, ""
-    files = sorted(RADAR_PATTERNS_DIR.glob("*.md"))
+    files = sorted(
+        RADAR_PATTERNS_DIR.glob("*.md"),
+        key=lambda p: (
+            1 if re.match(r"^\d{4}-\d{2}-\d{2}\.md$", p.name) else 0,
+            p.name,
+            p.stat().st_mtime,
+        ),
+    )
     if not files:
         return None, ""
     latest = files[-1]
