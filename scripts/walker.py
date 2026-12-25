@@ -90,15 +90,17 @@ VALID_CLIS = ("claude", "codex", "antigravity")
 
 def _strip_quotes(value: str) -> str:
     value = value.strip()
-    if len(value) >= 2 and (
-        (value[0] == '"' and value[-1] == '"')
-        or (value[0] == "'" and value[-1] == "'")
-    ):
-        inner = value[1:-1]
-        if value[0] == '"':
-            inner = inner.replace('\\"', '"').replace("\\\\", "\\")
-        return inner
-    return value
+    if value.startswith('"'):
+        end = value.find('"', 1)
+        while end != -1 and value[end - 1] == "\\":
+            end = value.find('"', end + 1)
+        if end != -1:
+            return value[1:end].replace('\\"', '"').replace("\\\\", "\\")
+    if value.startswith("'"):
+        end = value.find("'", 1)
+        if end != -1:
+            return value[1:end]
+    return value.split(" #", 1)[0].strip()
 
 
 def _yaml_quote(value: str) -> str:
