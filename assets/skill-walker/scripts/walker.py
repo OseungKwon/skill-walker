@@ -481,6 +481,40 @@ def _extract_usage_dict(obj: dict[str, Any], prompt: str, output: str) -> dict[s
     return est
 
 
+def _symlink_if_exists(src: Path, dst: Path) -> None:
+    if src.exists() and not dst.exists() and not dst.is_symlink():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.symlink_to(src)
+
+
+def _build_isolated_env(real_home: Path, tmp_home: Path) -> dict[str, str]:
+    """Create a temporary HOME with empty skill dirs while preserving CLI auth."""
+    (tmp_home / ".agents" / "skills").mkdir(parents=True, exist_ok=True)
+    (tmp_home / ".claude" / "skills").mkdir(parents=True, exist_ok=True)
+    (tmp_home / ".codex").mkdir(parents=True, exist_ok=True)
+    (tmp_home / ".gemini").mkdir(parents=True, exist_ok=True)
+
+    _symlink_if_exists(real_home / "Library", tmp_home / "Library")
+    _symlink_if_exists(real_home / ".config", tmp_home / ".config")
+
+    # Codex: link auth files only (no config.toml, skills/, or AGENTS.md)
+    for fname in ("auth.json", "credentials.json"):
+        _symlink_if_exists(real_home / ".codex" / fname, tmp_home / ".codex" / fname)
+
+    # Antigravity / Gemini: link auth & app state (no skills or plugins)
+    for item in ("antigravity", "oauth_creds.json", "google_accounts.json", "settings.json"):
+        _symlink_if_exists(real_home / ".gemini" / item, tmp_home / ".gemini" / item)
+
+    # Claude: link credentials only (no skills/ or CLAUDE.md)
+    for fname in (".credentials.json", "credentials.json"):
+        _symlink_if_exists(real_home / ".claude" / fname, tmp_home / ".claude" / fname)
+
+    env = dict(os.environ)
+    env["HOME"] = str(tmp_home)
+    env["CODEX_HOME"] = str(tmp_home / ".codex")
+    return env
+
+
 def _run_cli_prompt(
     cli_name: str,
     prompt: str,
@@ -490,8 +524,9 @@ def _run_cli_prompt(
 ) -> tuple[str, float, dict[str, Any]]:
     """Run a single headless prompt via a local authenticated AI CLI and capture token usage."""
     start = time.monotonic()
-    with tempfile.TemporaryDirectory() as tmp_cwd:
+    with tempfile.TemporaryDirectory() as tmp_cwd, tempfile.TemporaryDirectory() as tmp_home:
         run_cwd = tmp_cwd if isolated else None
+        run_env = _build_isolated_env(Path.home(), Path(tmp_home)) if isolated else None
 
         if cli_name == "claude":
             cmd = ["claude", "-p", "--output-format", "json"]
@@ -503,6 +538,7 @@ def _run_cli_prompt(
                 text=True,
                 capture_output=True,
                 cwd=run_cwd,
+                env=run_env,
                 timeout=timeout,
                 check=False,
             )
@@ -542,6 +578,7 @@ def _run_cli_prompt(
                     text=True,
                     capture_output=True,
                     cwd=run_cwd,
+                    env=run_env,
                     timeout=timeout,
                     check=False,
                 )
@@ -602,6 +639,7 @@ def _run_cli_prompt(
                 text=True,
                 capture_output=True,
                 cwd=run_cwd,
+                env=run_env,
                 timeout=timeout,
                 check=False,
             )
@@ -968,6 +1006,199 @@ def _run_arena_cli(
     return 0
 
 
+def _parse_model_targets(models_arg: str, default_cli: str) -> list[tuple[str, str]]:
+    """Parse comma-separated matrix targets (`model` or `cli:model`)."""
+    targets: list[tuple[str, str]] = []
+    for raw in models_arg.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if ":" in item:
+            cli_part, model_part = item.split(":", 1)
+            cli_part = cli_part.strip().lower()
+            model_part = model_part.strip()
+            if cli_part in VALID_CLIS:
+                targets.append((cli_part, "" if model_part in ("", "default") else model_part))
+                continue
+        targets.append((default_cli, "" if item == "default" else item))
+    return targets
+
+
+def _run_arena_matrix(
+    args: argparse.Namespace,
+    meta: dict[str, Any],
+    targets: list[tuple[str, str]],
+    eval_path: Path,
+    cases: list[dict[str, str]],
+    candidate_specs: list[tuple[str, str, str, str]],
+) -> int:
+    total_calls = len(targets) * len(candidate_specs) * len(cases)
+    target_labels = [f"{c}:{m or 'default'}" for c, m in targets]
+    print(
+        f"Arena Matrix: {args.name} (kind={meta.get('kind', 'unknown')}, split={args.split}, targets={', '.join(target_labels)})"
+    )
+    print(f"Eval file : {eval_path} ({len(cases)} case(s))")
+    _print_table(
+        ["CANDIDATE", "ROLE", "PATH"],
+        [[cid, desc, path] for cid, path, desc, _ in candidate_specs],
+    )
+    if args.dry_run:
+        print(
+            f"\n[dry-run] Would execute {total_calls} generation(s) + {total_calls} judge call(s) across {len(targets)} target(s)."
+        )
+        return 0
+
+    pricing = parse_simple_mapping_yaml(PRICING_PATH)
+    rows: list[dict[str, Any]] = []
+    details: list[dict[str, Any]] = []
+    for cli_name, model_name in targets:
+        target_label = f"{cli_name}:{model_name or 'default'}"
+        print(f"\n=== Target: {target_label} ===", flush=True)
+        for cid, _path, _desc, prefix in candidate_specs:
+            scores: list[int] = []
+            pass_count = 0
+            latencies: list[float] = []
+            tokens_list: list[int] = []
+            costs: list[float] = []
+            any_estimated = False
+            for case in cases:
+                case_id = case.get("id", "case")
+                user_input = case.get("input", "")
+                full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
+                print(f"  Running {target_label} × {cid} × {case_id}...", flush=True)
+                output, latency, usage = _run_cli_prompt(
+                    cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model_name
+                )
+                case_cost = _compute_cost_usd(usage, model_name, pricing)
+                case_tokens = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
+                if usage.get("estimated", False):
+                    any_estimated = True
+                grade = _grade_output(cli_name, case, output, model=model_name)
+                cost_label = _format_cost(case_cost, bool(usage.get("estimated", False)))
+                print(
+                    f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s, {case_tokens} tok, {cost_label}] {grade['reason']}",
+                    flush=True,
+                )
+                scores.append(grade["score"])
+                if grade["pass"]:
+                    pass_count += 1
+                latencies.append(latency)
+                tokens_list.append(case_tokens)
+                costs.append(case_cost)
+                details.append(
+                    {
+                        "target": target_label,
+                        "cli": cli_name,
+                        "model": model_name or "default",
+                        "candidate": cid,
+                        "case_id": case_id,
+                        "output": output,
+                        "latency": latency,
+                        "chars": len(output),
+                        "usage": usage,
+                        "cost_usd": case_cost,
+                        "score": grade["score"],
+                        "pass": grade["pass"],
+                        "reason": grade["reason"],
+                    }
+                )
+            total = len(cases)
+            rows.append(
+                {
+                    "target": target_label,
+                    "cli": cli_name,
+                    "model": model_name or "default",
+                    "id": cid,
+                    "prompt_chars": len(prefix),
+                    "avg_score": sum(scores) / total,
+                    "passed": pass_count,
+                    "total": total,
+                    "pass_rate": (pass_count / total) * 100.0,
+                    "avg_latency": sum(latencies) / total,
+                    "avg_tokens": sum(tokens_list) / total,
+                    "total_cost_usd": sum(costs),
+                    "cost_estimated": any_estimated,
+                }
+            )
+
+    best_quality = max(
+        rows, key=lambda r: (r["avg_score"], -r["total_cost_usd"], -r["avg_latency"])
+    )
+    near_best = [r for r in rows if r["avg_score"] >= best_quality["avg_score"] - 3.0]
+    best_value = min(near_best, key=lambda r: (r["total_cost_usd"], r["avg_latency"]))
+
+    quality_line = (
+        f"{best_quality['target']} / {best_quality['id']} "
+        f"(score {best_quality['avg_score']:.1f}, {_format_cost(best_quality['total_cost_usd'], best_quality['cost_estimated'])}, {best_quality['avg_latency']:.1f}s)"
+    )
+    value_line = (
+        f"{best_value['target']} / {best_value['id']} "
+        f"(score {best_value['avg_score']:.1f}, {_format_cost(best_value['total_cost_usd'], best_value['cost_estimated'])}, {best_value['avg_latency']:.1f}s)"
+    )
+
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    result_path = REPORTS_DIR / f"{args.name}-{args.split}-matrix-result.json"
+    report_path = REPORTS_DIR / f"{args.name}-{args.split}-matrix-report.md"
+    result_path.write_text(
+        json.dumps(
+            {
+                "asset": args.name,
+                "split": args.split,
+                "engine": "cli-matrix",
+                "targets": target_labels,
+                "best_quality": quality_line,
+                "best_value": value_line,
+                "summaries": rows,
+                "details": details,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    md_lines = [
+        f"# skill-walker Matrix Report: `{args.name}` ({args.split})",
+        "",
+        f"- Date: {dt.datetime.now().isoformat(timespec='seconds')}",
+        f"- Targets: {', '.join(f'`{t}`' for t in target_labels)}",
+        f"- Best Quality: **{quality_line}**",
+        f"- Best Value (Pareto, within 3pt): **{value_line}**",
+        "",
+        "| Target | Candidate | Rule Chars | Avg Score | Pass Rate | Avg Latency | Avg Tokens | Est Cost |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in rows:
+        md_lines.append(
+            f"| `{r['target']}` | `{r['id']}` | {r['prompt_chars']} | {r['avg_score']:.1f} | {r['passed']}/{r['total']} ({r['pass_rate']:.0f}%) | {r['avg_latency']:.1f}s | {r['avg_tokens']:.0f} | {_format_cost(r['total_cost_usd'], r['cost_estimated'])} |"
+        )
+    report_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    print("\n=== Matrix Scorecard ===")
+    _print_table(
+        ["TARGET", "CANDIDATE", "RULE CHARS", "AVG SCORE", "PASS RATE", "AVG LATENCY", "AVG TOKENS", "EST COST"],
+        [
+            [
+                r["target"],
+                r["id"],
+                str(r["prompt_chars"]),
+                f"{r['avg_score']:.1f}",
+                f"{r['passed']}/{r['total']} ({r['pass_rate']:.0f}%)",
+                f"{r['avg_latency']:.1f}s",
+                f"{r['avg_tokens']:.0f}",
+                _format_cost(r["total_cost_usd"], r["cost_estimated"]),
+            ]
+            for r in rows
+        ],
+    )
+    print(f"\nBest Quality : {quality_line}")
+    print(f"Best Value   : {value_line}")
+    print(f"JSON         : {result_path}")
+    print(f"Report       : {report_path}")
+    return 0
+
+
 def cmd_arena(args: argparse.Namespace) -> int:
     asset_dir = ASSETS_DIR / args.name
     if not asset_dir.is_dir():
@@ -1011,6 +1242,12 @@ def cmd_arena(args: argparse.Namespace) -> int:
         for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
             cand_text = cand_file.read_text(encoding="utf-8")
             candidate_specs.append((cand_file.stem, str(cand_file), "Evolved candidate", cand_text))
+
+    models_arg = getattr(args, "models", "").strip()
+    if engine == "cli" and models_arg:
+        targets = _parse_model_targets(models_arg, cli_name)
+        if targets:
+            return _run_arena_matrix(args, meta, targets, eval_path, cases, candidate_specs)
 
     if engine == "cli":
         return _run_arena_cli(args, meta, cli_name, model, eval_path, cases, candidate_specs)
@@ -2257,6 +2494,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("--engine", choices=VALID_ENGINES, default="", help="Override default_engine (cli or promptfoo)")
     p_arena.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli (claude, codex, or antigravity)")
     p_arena.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
+    p_arena.add_argument("--models", default="", help="Comma-separated matrix targets (e.g. antigravity:default,codex:default)")
     p_arena.add_argument("--provider", default="", help="Override default_provider from walker.yaml")
     p_arena.add_argument("--dry-run", action="store_true", help="Preview without executing")
     p_arena.set_defaults(func=cmd_arena)

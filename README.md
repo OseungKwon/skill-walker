@@ -90,6 +90,9 @@ python3 scripts/walker.py arena skill-walker --dry-run
 # 실제 평가 실행 (기본 cli 엔진: codex, --cli antigravity 전환 가능)
 python3 scripts/walker.py arena writing --split holdout --cli antigravity
 
+# 크로스 모델 / 크로스 CLI 매트릭스 비교 (Best Quality & Best Value 산출)
+python3 scripts/walker.py arena commit-message --split holdout --models antigravity:default,codex:default
+
 # 승격 후보 diff·점수 미리보기 (원본 변경 없음)
 python3 scripts/walker.py promote writing challenger_a
 

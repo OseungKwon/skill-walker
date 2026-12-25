@@ -69,6 +69,7 @@ $WALKER capture <name> --input "..." --expected "..." --split dev
 $WALKER radar --cli antigravity
 $WALKER evolve <name> --cli antigravity --run-arena
 $WALKER arena <name> --split holdout --cli antigravity
+$WALKER arena <name> --split holdout --models antigravity:default,codex:default
 $WALKER critic <name> --cli antigravity
 $WALKER promote <name> <candidate>             # diff 미리보기 (--apply로 백업 후 반영)
 $WALKER walk --cli antigravity                  # Dirty Check 기반 순회 브리핑
