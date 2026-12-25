@@ -1,4 +1,4 @@
-"""Zero-dependency single-file HTML dashboard generator for skill-walker."""
+"""Zero-dependency single-file HTML dashboard generator for skill-walker (Linear-inspired)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ def _safe_json_for_script(payload: dict[str, Any]) -> str:
 
 
 def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
-    """Render a self-contained interactive HTML dashboard from Arena result dicts."""
+    """Render a Linear-inspired, evaluator-first interactive HTML dashboard."""
     data_json = _safe_json_for_script(
         {
             "home": str(home_dir),
@@ -22,420 +22,607 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
     )
 
     return f"""<!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>skill-walker Dashboard</title>
+  <meta name="color-scheme" content="dark light">
+  <title>skill-walker — Arena Dashboard</title>
   <style>
-    :root {{
-      --bg-light: #f6f7f9;
-      --surface-light: #ffffff;
-      --surface-muted-light: #f0f2f5;
-      --border-light: #dce1e8;
-      --text-light: #161b22;
-      --text-muted-light: #57606a;
-      --accent-light: #2563eb;
-      --good-bg-light: #e6f6ec;
-      --good-text-light: #116329;
-      --good-border-light: #9ad7ae;
-      --warn-bg-light: #fff4df;
-      --warn-text-light: #9a6700;
-      --warn-border-light: #e6c675;
-      --bad-bg-light: #ffeae8;
-      --bad-text-light: #b42318;
-      --bad-border-light: #f3b1ab;
-      --diff-add-bg-light: #e6ffec;
-      --diff-del-bg-light: #ffebe9;
-      --diff-hunk-bg-light: #eef2ff;
-      --diff-hunk-text-light: #3730a3;
-      --scroll-track-light: #eaecef;
-      --scroll-thumb-light: #8c959f;
+    :root,
+    html[data-theme="dark"] {{
+      --bg-0: #08090a;
+      --bg-1: #0f1011;
+      --bg-2: #141516;
+      --bg-3: #1c1c1f;
+      --bg-hover: #28282c;
 
-      --bg-dark: #0d1117;
-      --surface-dark: #161b22;
-      --surface-muted-dark: #1f2630;
-      --border-dark: #30363d;
-      --text-dark: #e6edf3;
-      --text-muted-dark: #8b949e;
-      --accent-dark: #60a5fa;
-      --good-bg-dark: #0f2e1d;
-      --good-text-dark: #56d364;
-      --good-border-dark: #238636;
-      --warn-bg-dark: #302409;
-      --warn-text-dark: #e3b341;
-      --warn-border-dark: #9e6a03;
-      --bad-bg-dark: #361414;
-      --bad-text-dark: #f85149;
-      --bad-border-dark: #da3633;
-      --diff-add-bg-dark: #122d1b;
-      --diff-del-bg-dark: #34171a;
-      --diff-hunk-bg-dark: #1b2238;
-      --diff-hunk-text-dark: #93c5fd;
-      --scroll-track-dark: #161b22;
-      --scroll-thumb-dark: #6e7681;
+      --border-subtle: rgba(255, 255, 255, 0.06);
+      --border-primary: #23252a;
+      --border-secondary: #34343a;
 
-      --bg: var(--bg-light);
-      --surface: var(--surface-light);
-      --surface-muted: var(--surface-muted-light);
-      --border: var(--border-light);
-      --text: var(--text-light);
-      --text-muted: var(--text-muted-light);
-      --accent: var(--accent-light);
-      --good-bg: var(--good-bg-light);
-      --good-text: var(--good-text-light);
-      --good-border: var(--good-border-light);
-      --warn-bg: var(--warn-bg-light);
-      --warn-text: var(--warn-text-light);
-      --warn-border: var(--warn-border-light);
-      --bad-bg: var(--bad-bg-light);
-      --bad-text: var(--bad-text-light);
-      --bad-border: var(--bad-border-light);
-      --diff-add-bg: var(--diff-add-bg-light);
-      --diff-del-bg: var(--diff-del-bg-light);
-      --diff-hunk-bg: var(--diff-hunk-bg-light);
-      --diff-hunk-text: var(--diff-hunk-text-light);
-      --scroll-track: var(--scroll-track-light);
-      --scroll-thumb: var(--scroll-thumb-light);
+      --text-primary: #f7f8f8;
+      --text-secondary: #d0d6e0;
+      --text-tertiary: #8a8f98;
+      --text-quaternary: #62666d;
 
-      color-scheme: light dark;
-      scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+      --accent: #5e6ad2;
+      --accent-hover: #7170ff;
+      --accent-soft: rgba(94, 106, 210, 0.14);
+
+      --success: #4cb782;
+      --success-soft: rgba(76, 183, 130, 0.12);
+      --success-border: rgba(76, 183, 130, 0.28);
+
+      --warning: #f2994a;
+      --warning-soft: rgba(242, 153, 74, 0.12);
+      --warning-border: rgba(242, 153, 74, 0.28);
+
+      --danger: #eb5757;
+      --danger-soft: rgba(235, 87, 87, 0.12);
+      --danger-border: rgba(235, 87, 87, 0.28);
+
+      --diff-add-bg: rgba(76, 183, 130, 0.11);
+      --diff-del-bg: rgba(235, 87, 87, 0.11);
+      --diff-hunk-bg: rgba(94, 106, 210, 0.12);
+      --diff-hunk-text: #a5b4fc;
+
+      color-scheme: dark;
+      scrollbar-color: #34343a #0f1011;
     }}
 
-    @media (prefers-color-scheme: dark) {{
-      :root {{
-        --bg: var(--bg-dark);
-        --surface: var(--surface-dark);
-        --surface-muted: var(--surface-muted-dark);
-        --border: var(--border-dark);
-        --text: var(--text-dark);
-        --text-muted: var(--text-muted-dark);
-        --accent: var(--accent-dark);
-        --good-bg: var(--good-bg-dark);
-        --good-text: var(--good-text-dark);
-        --good-border: var(--good-border-dark);
-        --warn-bg: var(--warn-bg-dark);
-        --warn-text: var(--warn-text-dark);
-        --warn-border: var(--warn-border-dark);
-        --bad-bg: var(--bad-bg-dark);
-        --bad-text: var(--bad-text-dark);
-        --bad-border: var(--bad-border-dark);
-        --diff-add-bg: var(--diff-add-bg-dark);
-        --diff-del-bg: var(--diff-del-bg-dark);
-        --diff-hunk-bg: var(--diff-hunk-bg-dark);
-        --diff-hunk-text: var(--diff-hunk-text-dark);
-        --scroll-track: var(--scroll-track-dark);
-        --scroll-thumb: var(--scroll-thumb-dark);
-      }}
-    }}
+    html[data-theme="light"] {{
+      --bg-0: #f7f8fa;
+      --bg-1: #ffffff;
+      --bg-2: #ffffff;
+      --bg-3: #f2f3f5;
+      --bg-hover: #e9ebef;
 
-    @supports (color: light-dark(white, black)) {{
-      :root {{
-        --bg: light-dark(var(--bg-light), var(--bg-dark));
-        --surface: light-dark(var(--surface-light), var(--surface-dark));
-        --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
-        --border: light-dark(var(--border-light), var(--border-dark));
-        --text: light-dark(var(--text-light), var(--text-dark));
-        --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
-        --accent: light-dark(var(--accent-light), var(--accent-dark));
-        --good-bg: light-dark(var(--good-bg-light), var(--good-bg-dark));
-        --good-text: light-dark(var(--good-text-light), var(--good-text-dark));
-        --good-border: light-dark(var(--good-border-light), var(--good-border-dark));
-        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
-        --warn-text: light-dark(var(--warn-text-light), var(--warn-text-dark));
-        --warn-border: light-dark(var(--warn-border-light), var(--warn-border-dark));
-        --bad-bg: light-dark(var(--bad-bg-light), var(--bad-bg-dark));
-        --bad-text: light-dark(var(--bad-text-light), var(--bad-text-dark));
-        --bad-border: light-dark(var(--bad-border-light), var(--bad-border-dark));
-        --diff-add-bg: light-dark(var(--diff-add-bg-light), var(--diff-add-bg-dark));
-        --diff-del-bg: light-dark(var(--diff-del-bg-light), var(--diff-del-bg-dark));
-        --diff-hunk-bg: light-dark(var(--diff-hunk-bg-light), var(--diff-hunk-bg-dark));
-        --diff-hunk-text: light-dark(var(--diff-hunk-text-light), var(--diff-hunk-text-dark));
-        --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
-        --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
-      }}
-    }}
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --border-primary: #e2e5ea;
+      --border-secondary: #cbd2da;
 
-    @supports not (scrollbar-color: auto) {{
-      .table-wrapper::-webkit-scrollbar,
-      pre::-webkit-scrollbar {{
-        width: 10px;
-        height: 10px;
-      }}
-      .table-wrapper::-webkit-scrollbar-thumb,
-      pre::-webkit-scrollbar-thumb {{
-        background: var(--scroll-thumb);
-      }}
-      .table-wrapper::-webkit-scrollbar-track,
-      pre::-webkit-scrollbar-track {{
-        background: var(--scroll-track);
-      }}
+      --text-primary: #111318;
+      --text-secondary: #374151;
+      --text-tertiary: #5f6672;
+      --text-quaternary: #8b929e;
+
+      --accent: #5e6ad2;
+      --accent-hover: #4e59c4;
+      --accent-soft: rgba(94, 106, 210, 0.10);
+
+      --success: #16794f;
+      --success-soft: rgba(22, 121, 79, 0.09);
+      --success-border: rgba(22, 121, 79, 0.25);
+
+      --warning: #b45309;
+      --warning-soft: rgba(180, 83, 9, 0.09);
+      --warning-border: rgba(180, 83, 9, 0.25);
+
+      --danger: #b42318;
+      --danger-soft: rgba(180, 35, 24, 0.09);
+      --danger-border: rgba(180, 35, 24, 0.25);
+
+      --diff-add-bg: rgba(22, 121, 79, 0.09);
+      --diff-del-bg: rgba(180, 35, 24, 0.09);
+      --diff-hunk-bg: rgba(94, 106, 210, 0.09);
+      --diff-hunk-text: #4338ca;
+
+      color-scheme: light;
+      scrollbar-color: #cbd2da #f2f3f5;
     }}
 
     * {{
       box-sizing: border-box;
     }}
 
-    body {{
+    html, body {{
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      padding: 0;
+      min-block-size: 100%;
+      background: var(--bg-0);
+      color: var(--text-primary);
+      font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+      font-feature-settings: "cv01", "ss03";
+      font-size: 14px;
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }}
 
-    .container {{
-      max-inline-size: 1180px;
+    .mono {{
+      font-family: ui-monospace, SFMono-Regular, "Berkeley Mono", Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    /* Linear App Shell */
+    .app-shell {{
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      min-block-size: 100vh;
+    }}
+
+    .sidebar {{
+      background: var(--bg-1);
+      border-inline-end: 1px solid var(--border-primary);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px;
+      gap: 16px;
+      position: sticky;
+      inset-block-start: 0;
+      block-size: 100vh;
+      overflow-y: auto;
+    }}
+
+    .brand {{
+      padding: 4px 8px;
+    }}
+
+    .brand-title {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--text-primary);
+    }}
+
+    .brand-mark {{
+      inline-size: 18px;
+      block-size: 18px;
+      border-radius: 5px;
+      background: var(--accent);
+      display: inline-grid;
+      place-items: center;
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      box-shadow: 0 0 16px rgba(94, 106, 210, 0.35);
+    }}
+
+    .brand-sub {{
+      margin: 4px 0 0;
+      font-size: 11px;
+      color: var(--text-quaternary);
+    }}
+
+    .sidebar-label {{
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-quaternary);
+      padding: 0 8px;
+      margin-bottom: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }}
+
+    .run-list {{
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 1;
+    }}
+
+    .run-item {{
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      width: 100%;
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font: inherit;
+    }}
+
+    .run-item:hover {{
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }}
+
+    .run-item[aria-current="true"] {{
+      background: var(--bg-3);
+      border-color: var(--border-secondary);
+      color: var(--text-primary);
+    }}
+
+    .run-item-top {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+    }}
+
+    .status-dot {{
+      inline-size: 7px;
+      block-size: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }}
+
+    .status-dot.good {{ background: var(--success); }}
+    .status-dot.warn {{ background: var(--warning); }}
+    .status-dot.neutral {{ background: var(--accent); }}
+
+    .run-item-meta {{
+      font-size: 11px;
+      color: var(--text-quaternary);
+      padding-inline-start: 15px;
+    }}
+
+    .sidebar-footer {{
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }}
+
+    .home-pill {{
+      font-size: 11px;
+      color: var(--text-quaternary);
+      padding: 4px 8px;
+      border-radius: 5px;
+      background: var(--bg-2);
+      border: 1px solid var(--border-subtle);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }}
+
+    .theme-btn {{
+      appearance: none;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-2);
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }}
+
+    .theme-btn:hover {{
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }}
+
+    /* Main Workspace */
+    .workspace {{
+      padding: 28px 32px 64px;
+      max-inline-size: 1100px;
+      inline-size: 100%;
       margin-inline: auto;
-      padding: 24px 20px 64px;
     }}
 
-    header {{
+    /* Decision Hero */
+    .decision-header {{
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      align-items: flex-end;
-      gap: 12px;
-      padding-block-end: 16px;
-      border-block-end: 1px solid var(--border);
-      margin-block-end: 20px;
-    }}
-
-    h1 {{
-      margin: 0;
-      font-size: 1.65rem;
-      letter-spacing: -0.02em;
-    }}
-
-    .subtitle {{
-      margin: 4px 0 0;
-      color: var(--text-muted);
-      font-size: 0.95rem;
-    }}
-
-    .home-path {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
-      color: var(--text-muted);
-      background: var(--surface-muted);
-      border: 1px solid var(--border);
-      padding: 4px 10px;
-      border-radius: 6px;
-    }}
-
-    .run-tabs {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-block-end: 20px;
-    }}
-
-    .run-tab {{
-      appearance: none;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      padding: 8px 14px;
-      border-radius: 8px;
-      font: inherit;
-      font-size: 0.88rem;
-      cursor: pointer;
-      display: inline-flex;
-      flex-direction: column;
       align-items: flex-start;
-      gap: 2px;
-    }}
-
-    .run-tab:hover {{
-      border-color: var(--accent);
-    }}
-
-    .run-tab[aria-pressed="true"] {{
-      border-color: var(--accent);
-      background: var(--surface-muted);
-      box-shadow: inset 0 0 0 1px var(--accent);
-    }}
-
-    .run-tab-meta {{
-      font-size: 0.75rem;
-      color: var(--text-muted);
-    }}
-
-    .banner-grid {{
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 12px;
+      gap: 16px;
       margin-block-end: 20px;
     }}
 
-    .banner {{
-      padding: 14px 16px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-    }}
-
-    .banner.good {{
-      background: var(--good-bg);
-      color: var(--good-text);
-      border-color: var(--good-border);
-    }}
-
-    .banner.warn {{
-      background: var(--warn-bg);
-      color: var(--warn-text);
-      border-color: var(--warn-border);
-    }}
-
-    .banner-label {{
-      font-size: 0.75rem;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      opacity: 0.85;
-    }}
-
-    .banner-value {{
-      margin-top: 4px;
-      font-size: 0.96rem;
-      font-weight: 600;
-    }}
-
-    .promote-bar {{
-      margin-block-end: 20px;
-      padding: 12px 16px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface);
+    .eyebrow {{
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      justify-content: space-between;
-      gap: 10px;
+      gap: 8px;
+      margin-block-end: 8px;
+      font-size: 12px;
+      color: var(--text-tertiary);
     }}
 
-    .promote-cmd {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.85rem;
-      background: var(--surface-muted);
-      padding: 6px 10px;
-      border-radius: 6px;
-      overflow-x: auto;
+    .decision-title {{
+      margin: 0;
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.3;
+      color: var(--text-primary);
     }}
 
-    .copy-btn {{
+    .decision-sub {{
+      margin: 6px 0 0;
+      font-size: 13px;
+      color: var(--text-tertiary);
+    }}
+
+    .cta-group {{
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }}
+
+    .btn-primary {{
       appearance: none;
-      border: 1px solid var(--border);
+      border: 1px solid rgba(255, 255, 255, 0.1);
       background: var(--accent);
       color: #ffffff;
       font: inherit;
-      font-size: 0.85rem;
-      font-weight: 600;
-      padding: 6px 12px;
+      font-size: 13px;
+      font-weight: 500;
+      height: 34px;
+      padding: 0 14px;
       border-radius: 6px;
       cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease;
     }}
 
-    .card {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 18px 20px;
+    .btn-primary:hover {{
+      background: var(--accent-hover);
+    }}
+
+    .btn-secondary {{
+      appearance: none;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-2);
+      color: var(--text-secondary);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+    }}
+
+    .btn-secondary:hover {{
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }}
+
+    .cta-cmd {{
+      font-size: 11px;
+      color: var(--text-quaternary);
+      max-inline-size: 380px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }}
+
+    /* Badges */
+    .badge {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid transparent;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }}
+
+    .badge.good {{
+      background: var(--success-soft);
+      color: var(--success);
+      border-color: var(--success-border);
+    }}
+
+    .badge.warn {{
+      background: var(--warning-soft);
+      color: var(--warning);
+      border-color: var(--warning-border);
+    }}
+
+    .badge.bad {{
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: var(--danger-border);
+    }}
+
+    .badge.neutral {{
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: rgba(94, 106, 210, 0.25);
+    }}
+
+    .badge.muted {{
+      background: var(--bg-3);
+      color: var(--text-tertiary);
+      border-color: var(--border-primary);
+    }}
+
+    /* 3-KPI Strip */
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
       margin-block-end: 20px;
     }}
 
-    .card h2 {{
-      margin: 0 0 12px;
-      font-size: 1.08rem;
+    .kpi-card {{
+      background: var(--bg-2);
+      border: 1px solid var(--border-primary);
+      border-radius: 8px;
+      padding: 14px 16px;
       display: flex;
-      align-items: center;
+      flex-direction: column;
+      gap: 6px;
+    }}
+
+    .kpi-label {{
+      font-size: 12px;
+      color: var(--text-tertiary);
+      display: flex;
       justify-content: space-between;
+      align-items: center;
+    }}
+
+    .kpi-value {{
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: baseline;
       gap: 8px;
     }}
 
-    .card-note {{
-      font-size: 0.82rem;
-      font-weight: 400;
-      color: var(--text-muted);
+    .kpi-delta {{
+      font-size: 13px;
+      font-weight: 500;
     }}
 
-    .pareto-wrap {{
-      inline-size: 100%;
-      overflow-x: auto;
+    .kpi-delta.good {{ color: var(--success); }}
+    .kpi-delta.warn {{ color: var(--warning); }}
+    .kpi-delta.bad {{ color: var(--danger); }}
+    .kpi-delta.muted {{ color: var(--text-tertiary); }}
+
+    .kpi-desc {{
+      font-size: 12px;
+      color: var(--text-quaternary);
     }}
 
-    .pareto-svg {{
-      inline-size: 100%;
-      max-inline-size: 860px;
-      block-size: auto;
-      display: block;
-      margin-inline: auto;
+    /* Workspace Tabs */
+    .tab-bar {{
+      display: flex;
+      gap: 4px;
+      border-block-end: 1px solid var(--border-primary);
+      margin-block-end: 20px;
     }}
 
-    .legend {{
+    .tab-btn {{
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-tertiary);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 12px 10px;
+      cursor: pointer;
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }}
+
+    .tab-btn:hover {{
+      color: var(--text-primary);
+    }}
+
+    .tab-btn[aria-selected="true"] {{
+      color: var(--text-primary);
+    }}
+
+    .tab-btn[aria-selected="true"]::after {{
+      content: "";
+      position: absolute;
+      inset-inline: 8px;
+      inset-block-end: -1px;
+      block-size: 2px;
+      background: var(--accent);
+      border-radius: 2px 2px 0 0;
+    }}
+
+    .tab-count {{
+      font-size: 11px;
+      color: var(--text-quaternary);
+      background: var(--bg-3);
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    /* Panel */
+    .panel {{
+      background: var(--bg-2);
+      border: 1px solid var(--border-primary);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-block-end: 16px;
+    }}
+
+    .panel-header {{
+      padding: 12px 16px;
+      border-block-end: 1px solid var(--border-subtle);
       display: flex;
       flex-wrap: wrap;
-      gap: 14px;
-      margin-top: 10px;
-      font-size: 0.82rem;
-      color: var(--text-muted);
-      justify-content: center;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
     }}
 
-    .legend-dot {{
-      display: inline-block;
-      inline-size: 10px;
-      block-size: 10px;
-      border-radius: 50%;
-      margin-inline-end: 6px;
-      vertical-align: middle;
+    .panel-title {{
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
     }}
 
-    .table-wrapper {{
-      overflow: auto;
-      max-inline-size: 100%;
-      max-block-size: min(560px, 80vh);
+    .panel-hint {{
+      font-size: 12px;
+      color: var(--text-quaternary);
+    }}
+
+    .panel-body {{
+      padding: 16px;
+    }}
+
+    /* Overview Grid */
+    .overview-grid {{
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+      gap: 16px;
+      margin-block-end: 16px;
+    }}
+
+    /* Tables */
+    .table-wrap {{
+      overflow-x: auto;
       container-type: inline-size;
-      border: 1px solid var(--border);
-      border-radius: 8px;
     }}
 
     table {{
       inline-size: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      font-size: 0.9rem;
+      border-collapse: collapse;
+      font-size: 13px;
     }}
 
-    caption {{
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }}
-
-    thead {{
-      position: sticky;
-      inset-block-start: 0;
-      z-index: 2;
-      background: var(--surface-muted);
-    }}
-
-    th, td {{
-      padding: 10px 12px;
+    thead th {{
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-quaternary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      padding: 10px 14px;
       text-align: left;
-      border-block-end: 1px solid var(--border);
+      border-block-end: 1px solid var(--border-primary);
+      background: var(--bg-1);
       white-space: nowrap;
     }}
 
+    tbody th,
+    tbody td {{
+      padding: 10px 14px;
+      border-block-end: 1px solid var(--border-subtle);
+      white-space: nowrap;
+      vertical-align: middle;
+    }}
+
     tbody th {{
-      position: sticky;
-      inset-inline-start: 0;
-      z-index: 1;
-      background: var(--surface);
-      font-weight: 600;
+      text-align: left;
+      font-weight: 500;
+      color: var(--text-primary);
     }}
 
     tbody tr:last-child th,
@@ -443,277 +630,301 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
       border-block-end: none;
     }}
 
+    tbody tr:hover {{
+      background: var(--bg-hover);
+    }}
+
     .num {{
       text-align: right;
       font-variant-numeric: tabular-nums;
     }}
 
-    .score-bar-wrap {{
-      display: flex;
+    .score-inline {{
+      display: inline-flex;
       align-items: center;
       gap: 8px;
       justify-content: flex-end;
     }}
 
-    .score-bar {{
-      inline-size: 72px;
-      block-size: 8px;
+    .mini-track {{
+      inline-size: 56px;
+      block-size: 4px;
       border-radius: 999px;
-      background: var(--surface-muted);
+      background: var(--bg-3);
       overflow: hidden;
     }}
 
-    .score-bar-fill {{
+    .mini-fill {{
       block-size: 100%;
       border-radius: 999px;
-      background: var(--accent);
     }}
 
-    .badge {{
-      display: inline-flex;
-      align-items: center;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      border: 1px solid transparent;
-    }}
-
-    .badge.pass {{
-      background: var(--good-bg);
-      color: var(--good-text);
-      border-color: var(--good-border);
-    }}
-
-    .badge.warn {{
-      background: var(--warn-bg);
-      color: var(--warn-text);
-      border-color: var(--warn-border);
-    }}
-
-    .badge.fail {{
-      background: var(--bad-bg);
-      color: var(--bad-text);
-      border-color: var(--bad-border);
-    }}
-
-    .matrix-btn {{
+    .cell-btn {{
       appearance: none;
       border: none;
       background: transparent;
       padding: 0;
+      cursor: pointer;
       font: inherit;
-      cursor: pointer;
     }}
 
-    .matrix-btn:hover .badge {{
-      box-shadow: 0 0 0 2px var(--accent);
+    .cell-btn:hover .badge {{
+      box-shadow: 0 0 0 1px var(--accent);
     }}
 
-    .accordion {{
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    /* Pareto SVG */
+    .pareto-svg {{
+      inline-size: 100%;
+      block-size: auto;
+      display: block;
     }}
 
-    details {{
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--surface);
-      overflow: clip;
-    }}
-
-    summary {{
-      list-style: none;
+    /* Side-by-Side Compare View */
+    .compare-toolbar {{
       display: flex;
       flex-wrap: wrap;
+      justify-content: space-between;
       align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
-      cursor: pointer;
-      background: var(--surface-muted);
-      font-weight: 600;
-      font-size: 0.9rem;
+      gap: 12px;
+      margin-block-end: 14px;
     }}
 
-    summary::-webkit-details-marker {{
-      display: none;
-    }}
-
-    summary::before {{
-      content: "▸";
-      display: inline-block;
-      color: var(--text-muted);
-    }}
-
-    details[open] > summary::before {{
-      transform: rotate(90deg);
-    }}
-
-    @media (prefers-reduced-motion: no-preference) {{
-      summary::before {{
-        transition: transform 0.2s ease;
-      }}
-      details::details-content {{
-        interpolate-size: allow-keywords;
-        overflow: clip;
-        contain: layout;
-        transition: block-size 0.24s ease, content-visibility 0.24s ease allow-discrete;
-      }}
-    }}
-
-    details:not([open])::details-content {{
-      block-size: 0;
-    }}
-
-    .detail-body {{
-      padding: 12px 14px;
-      border-block-start: 1px solid var(--border);
-    }}
-
-    .detail-meta {{
-      font-size: 0.84rem;
-      color: var(--text-muted);
-      margin: 0 0 8px;
-    }}
-
-    .detail-reason {{
-      margin: 10px 0 0;
-      font-size: 0.9rem;
+    .pill-group {{
       display: flex;
       flex-wrap: wrap;
+      gap: 6px;
       align-items: center;
-      gap: 8px;
     }}
 
-    .io-grid {{
+    .pill-btn {{
+      appearance: none;
+      border: 1px solid var(--border-primary);
+      background: var(--bg-2);
+      color: var(--text-tertiary);
+      font: inherit;
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }}
+
+    .pill-btn:hover {{
+      color: var(--text-primary);
+      background: var(--bg-hover);
+    }}
+
+    .pill-btn[aria-pressed="true"] {{
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--text-primary);
+    }}
+
+    .io-context {{
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 10px;
-      margin-block-end: 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-block-end: 14px;
     }}
 
-    .io-block {{
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
+    .io-card {{
+      background: var(--bg-2);
+      border: 1px solid var(--border-primary);
+      border-radius: 8px;
+      padding: 12px 14px;
     }}
 
     .io-label {{
-      font-size: 0.78rem;
-      font-weight: 700;
-      color: var(--text-muted);
-      letter-spacing: 0.02em;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-quaternary);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
     }}
 
     .io-text {{
       margin: 0;
-      padding: 10px 12px;
-      border-radius: 6px;
-      background: var(--surface-muted);
-      border: 1px solid var(--border);
-      font-size: 0.85rem;
-      line-height: 1.5;
+      font-size: 13px;
+      color: var(--text-secondary);
       white-space: pre-wrap;
       word-break: break-word;
+      line-height: 1.55;
     }}
 
-    pre {{
+    .sbs-grid {{
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }}
+
+    .sbs-card {{
+      background: var(--bg-2);
+      border: 1px solid var(--border-primary);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }}
+
+    .sbs-card.highlight {{
+      border-color: var(--success-border);
+    }}
+
+    .sbs-head {{
+      padding: 12px 14px;
+      background: var(--bg-1);
+      border-block-end: 1px solid var(--border-subtle);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }}
+
+    .sbs-name {{
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }}
+
+    .sbs-meta {{
+      font-size: 11px;
+      color: var(--text-quaternary);
+    }}
+
+    .sbs-judge {{
+      padding: 10px 14px;
+      border-block-end: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--bg-2);
+    }}
+
+    .sbs-output {{
       margin: 0;
-      padding: 12px;
-      border-radius: 6px;
-      background: var(--surface-muted);
-      border: 1px solid var(--border);
-      overflow-x: auto;
+      padding: 14px;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--text-primary);
       white-space: pre-wrap;
       word-break: break-word;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.83rem;
-      line-height: 1.5;
+      background: var(--bg-2);
+      flex: 1;
     }}
+
+    /* Diff Viewer */
+    .diff-stats {{
+      display: inline-flex;
+      gap: 8px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    .diff-add-stat {{ color: var(--success); }}
+    .diff-del-stat {{ color: var(--danger); }}
 
     .diff-box {{
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
-      line-height: 1.45;
+      font-family: ui-monospace, SFMono-Regular, "Berkeley Mono", Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.5;
       overflow-x: auto;
-      border: 1px solid var(--border);
-      border-radius: 6px;
+      background: var(--bg-1);
     }}
 
     .diff-line {{
-      padding: 1px 10px;
+      padding: 2px 14px;
       white-space: pre-wrap;
       word-break: break-word;
+      border-inline-start: 2px solid transparent;
     }}
 
-    .diff-add {{
+    .diff-line.add {{
       background: var(--diff-add-bg);
+      border-inline-start-color: var(--success);
     }}
 
-    .diff-del {{
+    .diff-line.del {{
       background: var(--diff-del-bg);
+      border-inline-start-color: var(--danger);
     }}
 
-    .diff-hunk {{
+    .diff-line.hunk {{
       background: var(--diff-hunk-bg);
       color: var(--diff-hunk-text);
-      font-weight: 600;
+      font-weight: 500;
+      padding-block: 4px;
     }}
 
-    .empty {{
-      color: var(--text-muted);
-      font-size: 0.9rem;
-      margin: 0;
+    .empty-state {{
+      padding: 32px 20px;
+      text-align: center;
+      color: var(--text-tertiary);
+      font-size: 13px;
     }}
 
-    @container (width < 600px) {{
-      table, thead, tbody, tr, th, td {{
-        display: block;
+    @media (max-width: 900px) {{
+      .app-shell {{
+        grid-template-columns: 1fr;
       }}
-      thead {{
-        display: none;
+      .sidebar {{
+        position: static;
+        block-size: auto;
+        border-inline-end: none;
+        border-block-end: 1px solid var(--border-primary);
       }}
-      tr {{
-        margin-block-end: 12px;
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        overflow: hidden;
+      .run-list {{
+        flex-direction: row;
+        overflow-x: auto;
       }}
-      tbody th {{
-        position: sticky;
-        inset-block-start: 0;
-        background: var(--surface-muted);
-        z-index: 2;
+      .run-item {{
+        min-inline-size: 190px;
       }}
-      td {{
-        white-space: normal;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
+      .workspace {{
+        padding: 20px 16px 48px;
       }}
-      td[data-label]::before {{
-        content: attr(data-label);
-        font-weight: 600;
-        color: var(--text-muted);
+      .kpi-grid,
+      .overview-grid,
+      .io-context,
+      .sbs-grid {{
+        grid-template-columns: 1fr;
+      }}
+      .cta-group {{
+        align-items: flex-start;
       }}
     }}
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div>
-        <h1>skill-walker</h1>
-        <p class="subtitle">don't sleep. use skill-walker. — Arena &amp; Evolution Dashboard</p>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">
+          <span class="brand-mark">sw</span>
+          <span>skill-walker</span>
+        </div>
+        <p class="brand-sub">don't sleep. use skill-walker.</p>
       </div>
-      <div class="home-path" id="home-path"></div>
-    </header>
 
-    <nav class="run-tabs" id="run-tabs" aria-label="Arena 실행 결과 선택"></nav>
+      <div>
+        <div class="sidebar-label">Arena Runs</div>
+        <nav class="run-list" id="run-list" aria-label="Arena 실행 결과 목록"></nav>
+      </div>
 
-    <main id="dashboard-main"></main>
+      <div class="sidebar-footer">
+        <div class="home-pill mono" id="home-pill"></div>
+        <button class="theme-btn" id="theme-toggle" type="button">
+          <span>Theme</span>
+          <span class="mono" id="theme-label">Dark</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="workspace" id="workspace"></main>
   </div>
 
   <script id="walker-data" type="application/json">{data_json}</script>
@@ -721,20 +932,31 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
     (function () {{
       const payload = JSON.parse(document.getElementById("walker-data").textContent);
       const reports = payload.reports || [];
-      document.getElementById("home-path").textContent = "home: " + (payload.home || "-");
+      document.getElementById("home-pill").textContent = payload.home || "-";
+      document.getElementById("home-pill").title = payload.home || "";
 
-      const tabsEl = document.getElementById("run-tabs");
-      const mainEl = document.getElementById("dashboard-main");
+      const runListEl = document.getElementById("run-list");
+      const workspaceEl = document.getElementById("workspace");
+      const themeToggleBtn = document.getElementById("theme-toggle");
+      const themeLabelEl = document.getElementById("theme-label");
 
-      const COLORS = {{
-        champion: "#2563eb",
-        bare: "#8b949e",
-        challenger_a: "#16a34a",
-        challenger_b: "#d97706",
+      const state = {{
+        runIndex: 0,
+        tab: "overview",
+        compareCase: "",
+        compareCand: "",
+        diffCand: "",
+      }};
+
+      const CAND_COLOR = {{
+        champion: "#5e6ad2",
+        bare: "#62666d",
+        challenger_a: "#4cb782",
+        challenger_b: "#f2994a",
       }};
 
       function colorFor(id) {{
-        return COLORS[id] || "#7c3aed";
+        return CAND_COLOR[id] || "#a78bfa";
       }}
 
       function el(tag, attrs, text) {{
@@ -742,7 +964,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         if (attrs) {{
           for (const [k, v] of Object.entries(attrs)) {{
             if (k === "class") node.className = v;
-            else node.setAttribute(k, String(v));
+            else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
           }}
         }}
         if (text !== undefined && text !== null) node.textContent = String(text);
@@ -760,25 +982,109 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         return node;
       }}
 
-      function scoreBadgeClass(score, passed) {{
-        if (!passed || score < 70) return "fail";
-        if (score >= 85) return "pass";
+      function statusKindForReport(rep) {{
+        const p = rep.promotion || "";
+        const v = rep.verdict || "";
+        if (p.startsWith("PROMOTE ")) return "good";
+        if (v.startsWith("SLEEP-TEST WARNING")) return "warn";
+        return "neutral";
+      }}
+
+      function scoreTone(score, passed) {{
+        if (!passed || score < 70) return "bad";
+        if (score >= 85) return "good";
         return "warn";
       }}
 
-      function formatPctDelta(value, base) {{
-        if (!base || base <= 0) return "";
-        const pct = ((value - base) / base) * 100;
-        const sign = pct > 0 ? "+" : "";
-        return " (" + sign + pct.toFixed(0) + "%)";
+      function fmtDelta(val, unit, decimals) {{
+        const d = Number(val || 0);
+        const fixed = decimals !== undefined ? d.toFixed(decimals) : String(Math.round(d));
+        return (d > 0 ? "+" : "") + fixed + (unit || "");
+      }}
+
+      function copyWithFeedback(btn, text, origLabel) {{
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(text).then(() => {{
+          btn.textContent = "복사됨 ✓";
+          setTimeout(() => {{ btn.textContent = origLabel; }}, 1400);
+        }});
+      }}
+
+      function setTheme(theme) {{
+        document.documentElement.setAttribute("data-theme", theme);
+        themeLabelEl.textContent = theme === "dark" ? "Dark" : "Light";
+        try {{ localStorage.setItem("sw-theme", theme); }} catch (_) {{}}
+      }}
+
+      try {{
+        const saved = localStorage.getItem("sw-theme");
+        if (saved === "light" || saved === "dark") setTheme(saved);
+      }} catch (_) {{}}
+
+      themeToggleBtn.addEventListener("click", () => {{
+        const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        setTheme(next);
+      }});
+
+      function buildDecisionSummary(rep) {{
+        const summaries = rep.summaries || [];
+        const byId = Object.fromEntries(summaries.map(s => [s.id, s]));
+        const champ = byId.champion;
+        const bare = byId.bare;
+        const pText = rep.promotion || "";
+        const vText = rep.verdict || "";
+        const promoteMatch = pText.match(/^PROMOTE\\s+(\\S+)/);
+
+        if (promoteMatch && champ && byId[promoteMatch[1]]) {{
+          const winner = byId[promoteMatch[1]];
+          const scoreDiff = Number(winner.avg_score) - Number(champ.avg_score);
+          const pct = champ.prompt_chars > 0
+            ? Math.round((1 - winner.prompt_chars / champ.prompt_chars) * 100)
+            : 0;
+          const headline = winner.id + " 승격 추천 — 평균 " + fmtDelta(scoreDiff, "점", 1) +
+            (pct > 0 ? ", 규칙 크기 " + pct + "% 축소" : "");
+          return {{
+            tone: "good",
+            badge: "PROMOTE " + winner.id,
+            headline,
+            sub: "holdout 동일 조건 비교 결과 파레토 우위를 확보했습니다. 아래 '케이스 비교'와 '규칙 Diff'를 확인한 뒤 승인하세요.",
+            ctaLabel: "promote 명령 복사",
+            ctaCmd: "python3 scripts/walker.py promote " + rep.asset + " " + winner.id + " --apply",
+            focusCand: winner.id,
+          }};
+        }}
+
+        if (vText.startsWith("SLEEP-TEST WARNING")) {{
+          return {{
+            tone: "warn",
+            badge: "SLEEP-TEST WARNING",
+            headline: "대수면 경보 — 순정 모델(Bare)과 점수 차이가 없습니다",
+            sub: "스킬·규칙이 현재 모델 기준 과잉 설계됐거나, eval 케이스가 너무 쉬워 변별력이 없을 수 있습니다. 환경 오염 여부를 함께 확인하세요.",
+            ctaLabel: "evolve 명령 복사",
+            ctaCmd: "python3 scripts/walker.py evolve " + rep.asset + " --cli " + (rep.cli || "antigravity") + " --run-arena",
+            focusCand: "bare",
+          }};
+        }}
+
+        const challengers = summaries.filter(s => s.id.startsWith("challenger_"));
+        const fallbackCand = challengers.length > 0 ? challengers[0].id : (bare ? "bare" : "");
+        return {{
+          tone: "neutral",
+          badge: "KEEP champion",
+          headline: "현재 Champion 유지 권장",
+          sub: "아직 Champion을 의미 있게 앞선 후보가 없습니다. 새 실패 사례가 생기면 walker capture로 dev.yaml에 추가하세요.",
+          ctaLabel: "evolve 명령 복사",
+          ctaCmd: "python3 scripts/walker.py evolve " + rep.asset + " --cli " + (rep.cli || "antigravity") + " --run-arena",
+          focusCand: fallbackCand,
+        }};
       }}
 
       function buildParetoSvg(summaries) {{
-        const W = 760, H = 300;
-        const padL = 62, padR = 36, padT = 26, padB = 46;
+        const W = 520, H = 250;
+        const padL = 44, padR = 24, padT = 20, padB = 38;
         const innerW = W - padL - padR;
         const innerH = H - padT - padB;
-        const maxChars = Math.max(100, ...summaries.map(s => Number(s.prompt_chars || 0))) * 1.12;
+        const maxChars = Math.max(100, ...summaries.map(s => Number(s.prompt_chars || 0))) * 1.15;
 
         const xOf = c => padL + (Math.max(0, Number(c || 0)) / maxChars) * innerW;
         const yOf = sc => padT + innerH - (Math.max(0, Math.min(100, Number(sc || 0))) / 100) * innerH;
@@ -787,99 +1093,392 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
           class: "pareto-svg",
           viewBox: "0 0 " + W + " " + H,
           role: "img",
-          "aria-label": "규칙 파일 크기 대비 평균 점수 파레토 차트",
+          "aria-label": "규칙 크기 대비 평균 점수 파레토 차트",
         }});
 
-        // Ideal top-left zone
+        // Ideal corner highlight
         svg.appendChild(svgEl("rect", {{
-          x: padL,
-          y: padT,
-          width: innerW * 0.45,
-          height: innerH * 0.30,
-          rx: 6,
-          fill: "var(--good-bg)",
-          opacity: "0.55",
+          x: padL, y: padT,
+          width: innerW * 0.42, height: innerH * 0.28,
+          rx: 4, fill: "var(--success-soft)",
         }}));
         svg.appendChild(svgEl("text", {{
-          x: padL + 10,
-          y: padT + 18,
-          fill: "var(--good-text)",
-          "font-size": "11",
-          "font-weight": "600",
-        }}, "이상적 영역 (작은 규칙 · 높은 점수)"));
+          x: padL + 8, y: padT + 15,
+          fill: "var(--success)", "font-size": "10", "font-weight": "600",
+        }}, "이상적 영역"));
 
-        // Grid lines
         [0, 25, 50, 75, 100].forEach(val => {{
           const y = yOf(val);
           svg.appendChild(svgEl("line", {{
             x1: padL, y1: y, x2: W - padR, y2: y,
-            stroke: "var(--border)", "stroke-dasharray": val === 0 ? "" : "3,3",
+            stroke: "var(--border-subtle)",
           }}));
           svg.appendChild(svgEl("text", {{
-            x: padL - 10, y: y + 4,
-            "text-anchor": "end", fill: "var(--text-muted)", "font-size": "11",
+            x: padL - 8, y: y + 3,
+            "text-anchor": "end", fill: "var(--text-quaternary)", "font-size": "10",
           }}, String(val)));
         }});
 
-        const xSteps = 4;
-        for (let i = 0; i <= xSteps; i++) {{
-          const v = Math.round((maxChars / xSteps) * i);
+        for (let i = 0; i <= 4; i++) {{
+          const v = Math.round((maxChars / 4) * i);
           const x = xOf(v);
-          svg.appendChild(svgEl("line", {{
-            x1: x, y1: padT, x2: x, y2: H - padB,
-            stroke: "var(--border)", "stroke-dasharray": i === 0 ? "" : "3,3",
-          }}));
           svg.appendChild(svgEl("text", {{
-            x: x, y: H - padB + 18,
-            "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "11",
-          }}, v.toLocaleString()));
+            x: x, y: H - padB + 15,
+            "text-anchor": "middle", fill: "var(--text-quaternary)", "font-size": "10",
+          }}, v >= 1000 ? (v / 1000).toFixed(1) + "k" : String(v)));
         }}
 
         svg.appendChild(svgEl("text", {{
-          x: padL + innerW / 2, y: H - 10,
-          "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "12",
-        }}, "Rule Chars (규칙 파일 크기, 작을수록 저렴)"));
+          x: padL + innerW / 2, y: H - 6,
+          "text-anchor": "middle", fill: "var(--text-tertiary)", "font-size": "10",
+        }}, "Rule Chars (작을수록 저렴)"));
 
-        svg.appendChild(svgEl("text", {{
-          x: 16, y: padT + innerH / 2,
-          "text-anchor": "middle", fill: "var(--text-muted)", "font-size": "12",
-          transform: "rotate(-90 16 " + (padT + innerH / 2) + ")",
-        }}, "Avg Score"));
-
-        // Points
         summaries.forEach(s => {{
           const cx = xOf(s.prompt_chars);
           const cy = yOf(s.avg_score);
-          const col = colorFor(s.id);
           const g = svgEl("g");
-          const title = svgEl("title", null, s.id + ": score " + Number(s.avg_score).toFixed(1) + ", rule " + Number(s.prompt_chars || 0).toLocaleString() + " chars");
-          g.appendChild(title);
+          g.appendChild(svgEl("title", null, s.id + ": " + Number(s.avg_score).toFixed(1) + "점 / " + Number(s.prompt_chars || 0).toLocaleString() + " chars"));
           g.appendChild(svgEl("circle", {{
-            cx, cy, r: 9, fill: col, stroke: "var(--surface)", "stroke-width": 2,
+            cx, cy, r: 6.5, fill: colorFor(s.id), stroke: "var(--bg-2)", "stroke-width": 2,
           }}));
-          const anchor = cx > W - padR - 110 ? "end" : "start";
-          const dx = anchor === "end" ? -14 : 14;
+          const anchor = cx > W - padR - 95 ? "end" : "start";
+          const dx = anchor === "end" ? -10 : 10;
           g.appendChild(svgEl("text", {{
-            x: cx + dx, y: cy + 4,
+            x: cx + dx, y: cy + 3,
             "text-anchor": anchor,
-            fill: "var(--text)",
-            "font-size": "12",
-            "font-weight": "600",
-          }}, s.id + " (" + Number(s.avg_score).toFixed(1) + ")"));
+            fill: "var(--text-secondary)",
+            "font-size": "10.5",
+            "font-weight": "500",
+          }}, s.id));
           svg.appendChild(g);
         }});
 
         return svg;
       }}
 
-      function renderReport(index) {{
-        const rep = reports[index];
-        Array.from(tabsEl.children).forEach((btn, i) => {{
-          btn.setAttribute("aria-pressed", i === index ? "true" : "false");
+      function renderSidebar() {{
+        runListEl.textContent = "";
+        reports.forEach((rep, idx) => {{
+          const btn = el("button", {{
+            class: "run-item",
+            type: "button",
+            "aria-current": idx === state.runIndex ? "true" : "false",
+          }});
+          const top = el("div", {{ class: "run-item-top" }});
+          top.appendChild(el("span", {{ class: "status-dot " + statusKindForReport(rep) }}));
+          top.appendChild(el("span", null, rep.asset || "unknown"));
+          btn.appendChild(top);
+          btn.appendChild(el("div", {{ class: "run-item-meta mono" }},
+            (rep.split || "-") + " · " + (rep.cli || rep.engine || "-") + " · " + (rep.updated_at || "")));
+          btn.addEventListener("click", () => {{
+            state.runIndex = idx;
+            state.compareCase = "";
+            state.compareCand = "";
+            state.diffCand = "";
+            render();
+          }});
+          runListEl.appendChild(btn);
         }});
-        mainEl.textContent = "";
+      }}
+
+      function renderOverview(rep, summaries, details, caseIds, candIds, detailMap) {{
+        const wrap = document.createDocumentFragment();
+        const byId = Object.fromEntries(summaries.map(s => [s.id, s]));
+        const champChars = byId.champion ? Number(byId.champion.prompt_chars || 0) : 0;
+
+        const grid = el("div", {{ class: "overview-grid" }});
+
+        // Scorecard Panel
+        const scPanel = el("section", {{ class: "panel" }});
+        const scHead = el("div", {{ class: "panel-header" }});
+        scHead.appendChild(el("h2", {{ class: "panel-title" }}, "후보별 점수표"));
+        scHead.appendChild(el("span", {{ class: "panel-hint" }}, "동일 예산 비교"));
+        scPanel.appendChild(scHead);
+
+        const scWrap = el("div", {{ class: "table-wrap" }});
+        const table = el("table");
+        const thead = el("thead");
+        const hr = el("tr");
+        ["Candidate", "Rule Chars", "Avg Score", "Pass", "Latency"].forEach((h, i) => {{
+          hr.appendChild(el("th", {{ scope: "col", class: i >= 1 ? "num" : "" }}, h));
+        }});
+        thead.appendChild(hr);
+        table.appendChild(thead);
+
+        const tbody = el("tbody");
+        summaries.forEach(s => {{
+          const tr = el("tr");
+          const th = el("th", {{ scope: "row" }});
+          const dot = el("span", {{ class: "status-dot", style: "display:inline-block;margin-right:8px;background:" + colorFor(s.id) }});
+          th.appendChild(dot);
+          th.appendChild(document.createTextNode(s.id));
+          tr.appendChild(th);
+
+          let sizeTxt = "-";
+          if (s.prompt_chars !== undefined) {{
+            sizeTxt = Number(s.prompt_chars).toLocaleString();
+            if (s.id !== "champion" && champChars > 0) {{
+              const pct = Math.round(((s.prompt_chars - champChars) / champChars) * 100);
+              sizeTxt += " (" + (pct > 0 ? "+" : "") + pct + "%)";
+            }}
+          }}
+          tr.appendChild(el("td", {{ class: "num mono" }}, sizeTxt));
+
+          const scoreTd = el("td", {{ class: "num" }});
+          const si = el("div", {{ class: "score-inline" }});
+          const track = el("div", {{ class: "mini-track" }});
+          const fill = el("div", {{ class: "mini-fill" }});
+          fill.style.width = Math.max(0, Math.min(100, Number(s.avg_score || 0))) + "%";
+          fill.style.background = colorFor(s.id);
+          track.appendChild(fill);
+          si.appendChild(track);
+          si.appendChild(el("span", {{ class: "mono" }}, Number(s.avg_score || 0).toFixed(1)));
+          scoreTd.appendChild(si);
+          tr.appendChild(scoreTd);
+
+          tr.appendChild(el("td", {{ class: "num mono" }}, (s.passed || 0) + "/" + (s.total || 0)));
+          tr.appendChild(el("td", {{ class: "num mono" }}, Number(s.avg_latency || 0).toFixed(1) + "s"));
+          tbody.appendChild(tr);
+        }});
+        table.appendChild(tbody);
+        scWrap.appendChild(table);
+        scPanel.appendChild(scWrap);
+        grid.appendChild(scPanel);
+
+        // Pareto Panel
+        const pPanel = el("section", {{ class: "panel" }});
+        const pHead = el("div", {{ class: "panel-header" }});
+        pHead.appendChild(el("h2", {{ class: "panel-title" }}, "파레토 효율"));
+        pHead.appendChild(el("span", {{ class: "panel-hint" }}, "Rule Chars vs Avg Score"));
+        pPanel.appendChild(pHead);
+        const pBody = el("div", {{ class: "panel-body" }});
+        pBody.appendChild(buildParetoSvg(summaries));
+        pPanel.appendChild(pBody);
+        grid.appendChild(pPanel);
+
+        wrap.appendChild(grid);
+
+        // Case x Candidate Matrix
+        if (caseIds.length > 0) {{
+          const mPanel = el("section", {{ class: "panel" }});
+          const mHead = el("div", {{ class: "panel-header" }});
+          mHead.appendChild(el("h2", {{ class: "panel-title" }}, "케이스 × 후보 매트릭스"));
+          mHead.appendChild(el("span", {{ class: "panel-hint" }}, "셀 클릭 → Champion과 나란히 비교"));
+          mPanel.appendChild(mHead);
+
+          const mWrap = el("div", {{ class: "table-wrap" }});
+          const mt = el("table");
+          const mthead = el("thead");
+          const mhr = el("tr");
+          mhr.appendChild(el("th", {{ scope: "col" }}, "Case"));
+          candIds.forEach(cid => mhr.appendChild(el("th", {{ scope: "col", class: "num" }}, cid)));
+          mthead.appendChild(mhr);
+          mt.appendChild(mthead);
+
+          const mtbody = el("tbody");
+          caseIds.forEach(cid => {{
+            const tr = el("tr");
+            tr.appendChild(el("th", {{ scope: "row", class: "mono" }}, cid));
+            candIds.forEach(cand => {{
+              const d = detailMap[cid + "::" + cand];
+              const td = el("td", {{ class: "num" }});
+              if (!d) {{
+                td.textContent = "-";
+              }} else {{
+                const btn = el("button", {{ class: "cell-btn", type: "button" }});
+                btn.appendChild(el("span", {{ class: "badge " + scoreTone(d.score, d.pass) }},
+                  d.score + (d.pass ? " PASS" : " FAIL")));
+                btn.addEventListener("click", () => {{
+                  state.compareCase = cid;
+                  if (cand !== "champion") state.compareCand = cand;
+                  state.tab = "compare";
+                  render();
+                }});
+                td.appendChild(btn);
+              }}
+              tr.appendChild(td);
+            }});
+            mtbody.appendChild(tr);
+          }});
+          mt.appendChild(mtbody);
+          mWrap.appendChild(mt);
+          mPanel.appendChild(mWrap);
+          wrap.appendChild(mPanel);
+        }}
+
+        return wrap;
+      }}
+
+      function renderCompare(caseIds, candIds, detailMap) {{
+        const wrap = document.createDocumentFragment();
+        const nonChamp = candIds.filter(c => c !== "champion");
+        if (caseIds.length === 0 || nonChamp.length === 0) {{
+          wrap.appendChild(el("div", {{ class: "panel empty-state" }}, "비교할 케이스나 후보 데이터가 부족합니다."));
+          return wrap;
+        }}
+        if (!caseIds.includes(state.compareCase)) state.compareCase = caseIds[0];
+        if (!nonChamp.includes(state.compareCand)) state.compareCand = nonChamp[0];
+
+        const toolbar = el("div", {{ class: "compare-toolbar" }});
+        const caseGroup = el("div", {{ class: "pill-group" }});
+        caseIds.forEach(cid => {{
+          const champD = detailMap[cid + "::champion"];
+          const candD = detailMap[cid + "::" + state.compareCand];
+          const btn = el("button", {{
+            class: "pill-btn mono",
+            type: "button",
+            "aria-pressed": cid === state.compareCase ? "true" : "false",
+          }});
+          btn.appendChild(document.createTextNode(cid));
+          if (champD && candD) {{
+            const diff = candD.score - champD.score;
+            const dTone = diff > 0 ? "good" : (diff < 0 ? "bad" : "muted");
+            btn.appendChild(el("span", {{ class: "badge " + dTone }}, (diff > 0 ? "+" : "") + diff));
+          }}
+          btn.addEventListener("click", () => {{
+            state.compareCase = cid;
+            render();
+          }});
+          caseGroup.appendChild(btn);
+        }});
+        toolbar.appendChild(caseGroup);
+
+        const candGroup = el("div", {{ class: "pill-group" }});
+        candGroup.appendChild(el("span", {{ class: "panel-hint" }}, "비교 대상:"));
+        nonChamp.forEach(c => {{
+          const btn = el("button", {{
+            class: "pill-btn",
+            type: "button",
+            "aria-pressed": c === state.compareCand ? "true" : "false",
+          }}, c);
+          btn.addEventListener("click", () => {{
+            state.compareCand = c;
+            render();
+          }});
+          candGroup.appendChild(btn);
+        }});
+        toolbar.appendChild(candGroup);
+        wrap.appendChild(toolbar);
+
+        const champD = detailMap[state.compareCase + "::champion"];
+        const candD = detailMap[state.compareCase + "::" + state.compareCand];
+        const ctxSrc = champD || candD;
+
+        if (ctxSrc && (ctxSrc.input || ctxSrc.expected)) {{
+          const io = el("div", {{ class: "io-context" }});
+          const inCard = el("div", {{ class: "io-card" }});
+          inCard.appendChild(el("div", {{ class: "io-label" }}, "입력 (Input)"));
+          inCard.appendChild(el("p", {{ class: "io-text" }}, ctxSrc.input || "-"));
+          io.appendChild(inCard);
+
+          const expCard = el("div", {{ class: "io-card" }});
+          expCard.appendChild(el("div", {{ class: "io-label" }}, "기대 기준 (Expected)"));
+          expCard.appendChild(el("p", {{ class: "io-text" }}, ctxSrc.expected || "-"));
+          io.appendChild(expCard);
+          wrap.appendChild(io);
+        }}
+
+        const sbs = el("div", {{ class: "sbs-grid" }});
+
+        function buildSideCard(label, d, compareBase) {{
+          const delta = (d && compareBase) ? (d.score - compareBase.score) : 0;
+          const card = el("section", {{ class: "sbs-card" + (delta > 0 ? " highlight" : "") }});
+          const head = el("div", {{ class: "sbs-head" }});
+          const nameWrap = el("div", {{ class: "sbs-name" }});
+          nameWrap.appendChild(el("span", {{ class: "status-dot", style: "background:" + colorFor(label) }}));
+          nameWrap.appendChild(document.createTextNode(label));
+          if (d) {{
+            nameWrap.appendChild(el("span", {{ class: "badge " + scoreTone(d.score, d.pass) }},
+              d.score + (d.pass ? " PASS" : " FAIL")));
+            if (compareBase && delta !== 0) {{
+              nameWrap.appendChild(el("span", {{ class: "badge " + (delta > 0 ? "good" : "bad") }},
+                (delta > 0 ? "+" : "") + delta + " vs champion"));
+            }}
+          }}
+          head.appendChild(nameWrap);
+          if (d) {{
+            head.appendChild(el("span", {{ class: "sbs-meta mono" }},
+              Number(d.latency || 0).toFixed(1) + "s · " + Number(d.chars || 0).toLocaleString() + " chars"));
+          }}
+          card.appendChild(head);
+          if (d) {{
+            card.appendChild(el("div", {{ class: "sbs-judge" }}, "채점 사유: " + (d.reason || "-")));
+            card.appendChild(el("pre", {{ class: "sbs-output" }}, d.output || ""));
+          }} else {{
+            card.appendChild(el("div", {{ class: "empty-state" }}, "결과 없음"));
+          }}
+          return card;
+        }}
+
+        sbs.appendChild(buildSideCard("champion", champD, null));
+        sbs.appendChild(buildSideCard(state.compareCand, candD, champD));
+        wrap.appendChild(sbs);
+        return wrap;
+      }}
+
+      function renderDiff(rep) {{
+        const wrap = document.createDocumentFragment();
+        const diffs = rep.diffs || {{}};
+        const entries = Object.entries(diffs).filter(([, lines]) => Array.isArray(lines) && lines.length > 0);
+        if (entries.length === 0) {{
+          wrap.appendChild(el("div", {{ class: "panel empty-state" }}, "이 실행에는 비교할 Challenger 규칙 파일 Diff가 없습니다."));
+          return wrap;
+        }}
+        if (!entries.some(([k]) => k === state.diffCand)) state.diffCand = entries[0][0];
+
+        const toolbar = el("div", {{ class: "compare-toolbar" }});
+        const grp = el("div", {{ class: "pill-group" }});
+        entries.forEach(([cid]) => {{
+          const btn = el("button", {{
+            class: "pill-btn",
+            type: "button",
+            "aria-pressed": cid === state.diffCand ? "true" : "false",
+          }}, "champion → " + cid);
+          btn.addEventListener("click", () => {{
+            state.diffCand = cid;
+            render();
+          }});
+          grp.appendChild(btn);
+        }});
+        toolbar.appendChild(grp);
+        wrap.appendChild(toolbar);
+
+        const activeLines = diffs[state.diffCand] || [];
+        let adds = 0, dels = 0;
+        activeLines.forEach(l => {{
+          if (l.startsWith("+") && !l.startsWith("+++")) adds++;
+          else if (l.startsWith("-") && !l.startsWith("---")) dels++;
+        }});
+
+        const panel = el("section", {{ class: "panel" }});
+        const head = el("div", {{ class: "panel-header" }});
+        head.appendChild(el("h2", {{ class: "panel-title" }}, "champion → " + state.diffCand));
+        const stats = el("div", {{ class: "diff-stats mono" }});
+        stats.appendChild(el("span", {{ class: "diff-add-stat" }}, "+" + adds));
+        stats.appendChild(el("span", {{ class: "diff-del-stat" }}, "-" + dels));
+        head.appendChild(stats);
+        panel.appendChild(head);
+
+        const box = el("div", {{ class: "diff-box" }});
+        activeLines.forEach(line => {{
+          let cls = "diff-line";
+          if (line.startsWith("+") && !line.startsWith("+++")) cls += " add";
+          else if (line.startsWith("-") && !line.startsWith("---")) cls += " del";
+          else if (line.startsWith("@@")) cls += " hunk";
+          box.appendChild(el("div", {{ class: cls }}, line));
+        }});
+        panel.appendChild(box);
+        wrap.appendChild(panel);
+        return wrap;
+      }}
+
+      function render() {{
+        renderSidebar();
+        workspaceEl.textContent = "";
+
+        const rep = reports[state.runIndex];
         if (!rep) {{
-          mainEl.appendChild(el("p", {{ class: "empty" }}, "표시할 Arena 결과 JSON이 없습니다."));
+          workspaceEl.appendChild(el("div", {{ class: "panel empty-state" }}, "표시할 Arena 결과가 없습니다."));
           return;
         }}
 
@@ -887,278 +1486,128 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         const details = rep.details || [];
         const byId = Object.fromEntries(summaries.map(s => [s.id, s]));
         const champ = byId.champion;
-        const champChars = champ ? Number(champ.prompt_chars || 0) : 0;
+        const bare = byId.bare;
+        const decision = buildDecisionSummary(rep);
 
-        // Verdict banners
-        const banners = el("section", {{ class: "banner-grid" }});
-        const vText = rep.verdict || "판정 정보 없음";
-        const vGood = vText.startsWith("CHAMPION EFFECTIVE");
-        const vCard = el("div", {{ class: "banner " + (vGood ? "good" : "warn") }});
-        vCard.appendChild(el("div", {{ class: "banner-label" }}, "Sleep-Test Verdict"));
-        vCard.appendChild(el("div", {{ class: "banner-value" }}, vText));
-        banners.appendChild(vCard);
+        if (!state.compareCand) state.compareCand = decision.focusCand;
 
-        const pText = rep.promotion || "후보 비교 없음 (Champion vs Bare)";
-        const pGood = pText.startsWith("PROMOTE ");
-        const pCard = el("div", {{ class: "banner " + (pGood ? "good" : "") }});
-        pCard.appendChild(el("div", {{ class: "banner-label" }}, "Promotion Verdict"));
-        pCard.appendChild(el("div", {{ class: "banner-value" }}, pText));
-        banners.appendChild(pCard);
-        mainEl.appendChild(banners);
+        // Decision Header
+        const header = el("header", {{ class: "decision-header" }});
+        const hLeft = el("div");
+        const eyebrow = el("div", {{ class: "eyebrow" }});
+        eyebrow.appendChild(el("span", {{ class: "badge " + decision.tone }}, decision.badge));
+        eyebrow.appendChild(el("span", {{ class: "mono" }}, (rep.asset || "-") + " · " + (rep.split || "-") + " · " + (rep.cli || rep.engine || "-")));
+        hLeft.appendChild(eyebrow);
+        hLeft.appendChild(el("h1", {{ class: "decision-title" }}, decision.headline));
+        hLeft.appendChild(el("p", {{ class: "decision-sub" }}, decision.sub));
+        header.appendChild(hLeft);
 
-        if (pGood) {{
-          const match = pText.match(/^PROMOTE\\s+(\\S+)/);
-          if (match) {{
-            const cmd = "python3 scripts/walker.py promote " + rep.asset + " " + match[1] + " --apply";
-            const bar = el("div", {{ class: "promote-bar" }});
-            bar.appendChild(el("code", {{ class: "promote-cmd" }}, cmd));
-            const copyBtn = el("button", {{ class: "copy-btn", type: "button" }}, "승격 명령 복사");
-            copyBtn.addEventListener("click", () => {{
-              if (navigator.clipboard) {{
-                navigator.clipboard.writeText(cmd).then(() => {{
-                  copyBtn.textContent = "복사됨!";
-                  setTimeout(() => {{ copyBtn.textContent = "승격 명령 복사"; }}, 1500);
-                }});
-              }}
-            }});
-            bar.appendChild(copyBtn);
-            mainEl.appendChild(bar);
-          }}
+        const ctaGroup = el("div", {{ class: "cta-group" }});
+        const ctaBtn = el("button", {{ class: "btn-primary", type: "button" }}, decision.ctaLabel);
+        ctaBtn.addEventListener("click", () => copyWithFeedback(ctaBtn, decision.ctaCmd, decision.ctaLabel));
+        ctaGroup.appendChild(ctaBtn);
+        ctaGroup.appendChild(el("div", {{ class: "cta-cmd mono", title: decision.ctaCmd }}, decision.ctaCmd));
+        header.appendChild(ctaGroup);
+        workspaceEl.appendChild(header);
+
+        // 3-KPI Strip
+        const challengers = summaries.filter(s => s.id.startsWith("challenger_"));
+        const bestCand = challengers.length > 0
+          ? [...challengers].sort((a, b) => (b.avg_score - a.avg_score) || ((a.prompt_chars || 0) - (b.prompt_chars || 0)))[0]
+          : champ;
+
+        const kpi = el("section", {{ class: "kpi-grid" }});
+
+        // KPI 1: Quality
+        const k1 = el("div", {{ class: "kpi-card" }});
+        k1.appendChild(el("div", {{ class: "kpi-label" }}, bestCand && bestCand.id !== "champion" ? "품질 (" + bestCand.id + " vs champion)" : "Champion 평균 점수"));
+        const k1v = el("div", {{ class: "kpi-value" }});
+        k1v.appendChild(el("span", null, bestCand ? Number(bestCand.avg_score).toFixed(1) : "-"));
+        if (bestCand && champ && bestCand.id !== "champion") {{
+          const sd = Number(bestCand.avg_score) - Number(champ.avg_score);
+          k1v.appendChild(el("span", {{ class: "kpi-delta " + (sd > 0 ? "good" : (sd < 0 ? "bad" : "muted")) }}, fmtDelta(sd, "점", 1)));
         }}
+        k1.appendChild(k1v);
+        k1.appendChild(el("div", {{ class: "kpi-desc mono" }}, bestCand ? "통과 " + (bestCand.passed || 0) + "/" + (bestCand.total || 0) + " (" + Number(bestCand.pass_rate || 0).toFixed(0) + "%)" : "-"));
+        kpi.appendChild(k1);
 
-        // Pareto chart
-        if (summaries.length > 0 && summaries.some(s => s.prompt_chars !== undefined)) {{
-          const paretoCard = el("section", {{ class: "card" }});
-          const h2 = el("h2", null, "파레토 효율 (Rule Chars vs Avg Score)");
-          h2.appendChild(el("span", {{ class: "card-note" }}, "왼쪽 위일수록 작고 정확함"));
-          paretoCard.appendChild(h2);
-          const wrap = el("div", {{ class: "pareto-wrap" }});
-          wrap.appendChild(buildParetoSvg(summaries));
-          paretoCard.appendChild(wrap);
-          const legend = el("div", {{ class: "legend" }});
-          summaries.forEach(s => {{
-            const item = el("span");
-            const dot = el("span", {{ class: "legend-dot" }});
-            dot.style.background = colorFor(s.id);
-            item.appendChild(dot);
-            item.appendChild(document.createTextNode(s.id));
-            legend.appendChild(item);
-          }});
-          paretoCard.appendChild(legend);
-          mainEl.appendChild(paretoCard);
+        // KPI 2: Rule Compression
+        const k2 = el("div", {{ class: "kpi-card" }});
+        k2.appendChild(el("div", {{ class: "kpi-label" }}, "규칙 파일 크기"));
+        const k2v = el("div", {{ class: "kpi-value" }});
+        if (bestCand && champ && champ.prompt_chars > 0 && bestCand.id !== "champion") {{
+          const pct = Math.round(((bestCand.prompt_chars - champ.prompt_chars) / champ.prompt_chars) * 100);
+          k2v.appendChild(el("span", null, Number(bestCand.prompt_chars).toLocaleString()));
+          k2v.appendChild(el("span", {{ class: "kpi-delta " + (pct < 0 ? "good" : "muted") }}, (pct > 0 ? "+" : "") + pct + "%"));
+          k2.appendChild(k2v);
+          k2.appendChild(el("div", {{ class: "kpi-desc mono" }}, "Champion " + Number(champ.prompt_chars).toLocaleString() + " chars 대비"));
+        }} else {{
+          k2v.appendChild(el("span", null, champ ? Number(champ.prompt_chars || 0).toLocaleString() : "-"));
+          k2.appendChild(k2v);
+          k2.appendChild(el("div", {{ class: "kpi-desc" }}, "현재 Champion 규칙 문자 수"));
         }}
+        kpi.appendChild(k2);
 
-        // Scorecard table
-        const scoreCard = el("section", {{ class: "card" }});
-        scoreCard.appendChild(el("h2", null, "후보별 점수표"));
-        const scoreWrap = el("div", {{
-          class: "table-wrapper",
-          tabindex: "0",
-          role: "region",
-          "aria-labelledby": "scorecard-caption",
-        }});
-        const sTable = el("table");
-        sTable.appendChild(el("caption", {{ id: "scorecard-caption" }}, "후보별 평균 점수와 규칙 크기 비교"));
-        const sThead = el("thead");
-        const sHeadRow = el("tr");
-        ["Candidate", "Rule Chars", "Avg Score", "Pass Rate", "Avg Latency", "Avg Output Chars"].forEach((lbl, i) => {{
-          sHeadRow.appendChild(el("th", {{ scope: "col", class: i >= 1 ? "num" : "" }}, lbl));
-        }});
-        sThead.appendChild(sHeadRow);
-        sTable.appendChild(sThead);
+        // KPI 3: Sleep-Test Lift
+        const k3 = el("div", {{ class: "kpi-card" }});
+        k3.appendChild(el("div", {{ class: "kpi-label" }}, "대수면 방어력 (Skill Lift)"));
+        const k3v = el("div", {{ class: "kpi-value" }});
+        if (champ && bare) {{
+          const lift = Number(champ.avg_score) - Number(bare.avg_score);
+          k3v.appendChild(el("span", null, fmtDelta(lift, "점", 1)));
+          k3v.appendChild(el("span", {{ class: "kpi-delta " + (lift > 5 ? "good" : "warn") }}, lift > 5 ? "유효" : "경고"));
+          k3.appendChild(k3v);
+          k3.appendChild(el("div", {{ class: "kpi-desc mono" }}, "Champion " + Number(champ.avg_score).toFixed(1) + " vs Bare " + Number(bare.avg_score).toFixed(1)));
+        }} else {{
+          k3v.appendChild(el("span", null, "-"));
+          k3.appendChild(k3v);
+        }}
+        kpi.appendChild(k3);
+        workspaceEl.appendChild(kpi);
 
-        const sTbody = el("tbody");
-        summaries.forEach(s => {{
-          const tr = el("tr");
-          tr.appendChild(el("th", {{ scope: "row" }}, s.id));
-          const ruleText = s.prompt_chars !== undefined
-            ? Number(s.prompt_chars).toLocaleString() + (s.id === "champion" ? "" : formatPctDelta(s.prompt_chars, champChars))
-            : "-";
-          tr.appendChild(el("td", {{ class: "num", "data-label": "Rule Chars" }}, ruleText));
-
-          const scoreTd = el("td", {{ class: "num", "data-label": "Avg Score" }});
-          const sbWrap = el("div", {{ class: "score-bar-wrap" }});
-          const sb = el("div", {{ class: "score-bar" }});
-          const fill = el("div", {{ class: "score-bar-fill" }});
-          fill.style.width = Math.max(0, Math.min(100, Number(s.avg_score || 0))) + "%";
-          fill.style.background = colorFor(s.id);
-          sb.appendChild(fill);
-          sbWrap.appendChild(sb);
-          sbWrap.appendChild(el("strong", null, Number(s.avg_score || 0).toFixed(1)));
-          scoreTd.appendChild(sbWrap);
-          tr.appendChild(scoreTd);
-
-          tr.appendChild(el("td", {{ class: "num", "data-label": "Pass Rate" }},
-            (s.passed || 0) + "/" + (s.total || 0) + " (" + Number(s.pass_rate || 0).toFixed(0) + "%)"));
-          tr.appendChild(el("td", {{ class: "num", "data-label": "Avg Latency" }},
-            Number(s.avg_latency || 0).toFixed(1) + "s"));
-          tr.appendChild(el("td", {{ class: "num", "data-label": "Avg Output Chars" }},
-            Math.round(Number(s.avg_chars || 0)).toLocaleString()));
-          sTbody.appendChild(tr);
-        }});
-        sTable.appendChild(sTbody);
-        scoreWrap.appendChild(sTable);
-        scoreCard.appendChild(scoreWrap);
-        mainEl.appendChild(scoreCard);
-
-        // Case x Candidate heatmap matrix
+        // Derive case & candidate lists
         const caseIds = [];
         details.forEach(d => {{
           if (!caseIds.includes(d.case_id)) caseIds.push(d.case_id);
         }});
         const candIds = summaries.map(s => s.id);
         const detailMap = {{}};
-        details.forEach(d => {{
-          detailMap[d.case_id + "::" + d.candidate] = d;
+        details.forEach(d => {{ detailMap[d.case_id + "::" + d.candidate] = d; }});
+        const diffCount = Object.keys(rep.diffs || {{}}).filter(k => (rep.diffs[k] || []).length > 0).length;
+
+        // Tab Bar
+        const tabBar = el("div", {{ class: "tab-bar", role: "tablist" }});
+        [
+          ["overview", "요약", summaries.length],
+          ["compare", "케이스 비교", caseIds.length],
+          ["diff", "규칙 Diff", diffCount],
+        ].forEach(([id, label, count]) => {{
+          const btn = el("button", {{
+            class: "tab-btn",
+            type: "button",
+            role: "tab",
+            "aria-selected": state.tab === id ? "true" : "false",
+          }});
+          btn.appendChild(document.createTextNode(label));
+          btn.appendChild(el("span", {{ class: "tab-count" }}, String(count)));
+          btn.addEventListener("click", () => {{
+            state.tab = id;
+            render();
+          }});
+          tabBar.appendChild(btn);
         }});
+        workspaceEl.appendChild(tabBar);
 
-        if (caseIds.length > 0 && candIds.length > 0) {{
-          const mCard = el("section", {{ class: "card" }});
-          const mh2 = el("h2", null, "케이스 × 후보 매트릭스");
-          mh2.appendChild(el("span", {{ class: "card-note" }}, "셀 클릭 시 아래 상세 출력으로 이동"));
-          mCard.appendChild(mh2);
-
-          const mWrap = el("div", {{
-            class: "table-wrapper",
-            tabindex: "0",
-            role: "region",
-            "aria-labelledby": "matrix-caption",
-          }});
-          const mTable = el("table");
-          mTable.appendChild(el("caption", {{ id: "matrix-caption" }}, "케이스별 후보 통과 여부 및 점수"));
-          const mThead = el("thead");
-          const mHeadRow = el("tr");
-          mHeadRow.appendChild(el("th", {{ scope: "col" }}, "Case"));
-          candIds.forEach(cid => mHeadRow.appendChild(el("th", {{ scope: "col", class: "num" }}, cid)));
-          mThead.appendChild(mHeadRow);
-          mTable.appendChild(mThead);
-
-          const mTbody = el("tbody");
-          caseIds.forEach(caseId => {{
-            const tr = el("tr");
-            tr.appendChild(el("th", {{ scope: "row" }}, caseId));
-            candIds.forEach(cid => {{
-              const d = detailMap[caseId + "::" + cid];
-              const td = el("td", {{ class: "num", "data-label": cid }});
-              if (!d) {{
-                td.textContent = "-";
-              }} else {{
-                const targetId = "detail-" + caseId + "-" + cid;
-                const btn = el("button", {{ class: "matrix-btn", type: "button" }});
-                const cls = scoreBadgeClass(d.score, d.pass);
-                btn.appendChild(el("span", {{ class: "badge " + cls }}, d.score + " " + (d.pass ? "PASS" : "FAIL")));
-                btn.addEventListener("click", () => {{
-                  const target = document.getElementById(targetId);
-                  if (target) {{
-                    target.open = true;
-                    target.scrollIntoView({{ behavior: "smooth", block: "center" }});
-                  }}
-                }});
-                td.appendChild(btn);
-              }}
-              tr.appendChild(td);
-            }});
-            mTbody.appendChild(tr);
-          }});
-          mTable.appendChild(mTbody);
-          mWrap.appendChild(mTable);
-          mCard.appendChild(mWrap);
-          mainEl.appendChild(mCard);
+        if (state.tab === "overview") {{
+          workspaceEl.appendChild(renderOverview(rep, summaries, details, caseIds, candIds, detailMap));
+        }} else if (state.tab === "compare") {{
+          workspaceEl.appendChild(renderCompare(caseIds, candIds, detailMap));
+        }} else {{
+          workspaceEl.appendChild(renderDiff(rep));
         }}
-
-        // Unified Diffs
-        const diffs = rep.diffs || {{}};
-        const diffEntries = Object.entries(diffs).filter(([, lines]) => Array.isArray(lines) && lines.length > 0);
-        if (diffEntries.length > 0) {{
-          const dCard = el("section", {{ class: "card" }});
-          dCard.appendChild(el("h2", null, "Champion vs Challenger Diff"));
-          const acc = el("div", {{ class: "accordion" }});
-          diffEntries.forEach(([cid, lines]) => {{
-            const det = el("details");
-            const sum = el("summary", null, "champion → " + cid + " (" + lines.length + " diff lines)");
-            det.appendChild(sum);
-            const body = el("div", {{ class: "detail-body" }});
-            const box = el("div", {{ class: "diff-box" }});
-            lines.forEach(line => {{
-              let cls = "diff-line";
-              if (line.startsWith("+") && !line.startsWith("+++")) cls += " diff-add";
-              else if (line.startsWith("-") && !line.startsWith("---")) cls += " diff-del";
-              else if (line.startsWith("@@")) cls += " diff-hunk";
-              box.appendChild(el("div", {{ class: cls }}, line));
-            }});
-            body.appendChild(box);
-            det.appendChild(body);
-            acc.appendChild(det);
-          }});
-          dCard.appendChild(acc);
-          mainEl.appendChild(dCard);
-        }}
-
-        // Per-case inspector
-        const iCard = el("section", {{ class: "card" }});
-        iCard.appendChild(el("h2", null, "케이스별 실행 결과 및 채점"));
-        const acc = el("div", {{ class: "accordion" }});
-        details.forEach(d => {{
-          const det = el("details", {{ id: "detail-" + d.case_id + "-" + d.candidate }});
-          const sum = el("summary");
-          const cls = scoreBadgeClass(d.score, d.pass);
-          sum.appendChild(el("span", {{ class: "badge " + cls }}, d.score + " " + (d.pass ? "PASS" : "FAIL")));
-          sum.appendChild(document.createTextNode(d.case_id + " × " + d.candidate));
-          det.appendChild(sum);
-
-          const body = el("div", {{ class: "detail-body" }});
-          body.appendChild(el("p", {{ class: "detail-meta" }},
-            "Latency: " + Number(d.latency || 0).toFixed(1) + "s · Output: " + Number(d.chars || 0).toLocaleString() + " chars"));
-
-          if (d.input || d.expected) {{
-            const ioGrid = el("div", {{ class: "io-grid" }});
-            if (d.input) {{
-              const inBlock = el("div", {{ class: "io-block" }});
-              inBlock.appendChild(el("div", {{ class: "io-label" }}, "입력 (Input)"));
-              inBlock.appendChild(el("pre", null, d.input));
-              ioGrid.appendChild(inBlock);
-            }}
-            if (d.expected) {{
-              const expBlock = el("div", {{ class: "io-block" }});
-              expBlock.appendChild(el("div", {{ class: "io-label" }}, "기대 기준 (Expected)"));
-              expBlock.appendChild(el("p", {{ class: "io-text" }}, d.expected));
-              ioGrid.appendChild(expBlock);
-            }}
-            body.appendChild(ioGrid);
-          }}
-
-          const outBlock = el("div", {{ class: "io-block" }});
-          outBlock.appendChild(el("div", {{ class: "io-label" }}, "실제 실행 출력 (Actual Output)"));
-          outBlock.appendChild(el("pre", null, d.output || ""));
-          body.appendChild(outBlock);
-
-          const judgeLine = el("p", {{ class: "detail-reason" }});
-          judgeLine.appendChild(el("span", {{ class: "badge " + cls }}, d.score + " " + (d.pass ? "PASS" : "FAIL")));
-          judgeLine.appendChild(document.createTextNode("채점 사유: " + (d.reason || "-")));
-          body.appendChild(judgeLine);
-
-          det.appendChild(body);
-          acc.appendChild(det);
-        }});
-        iCard.appendChild(acc);
-        mainEl.appendChild(iCard);
       }}
 
-      if (reports.length === 0) {{
-        mainEl.appendChild(el("p", {{ class: "empty" }}, "표시할 Arena 결과 파일이 없습니다. 먼저 walker arena <name>을 실행하세요."));
-        return;
-      }}
-
-      reports.forEach((rep, idx) => {{
-        const btn = el("button", {{ class: "run-tab", type: "button", "aria-pressed": "false" }});
-        btn.appendChild(el("strong", null, (rep.asset || "unknown") + " (" + (rep.split || "-") + ")"));
-        btn.appendChild(el("span", {{ class: "run-tab-meta" }},
-          (rep.cli || rep.engine || "-") + " · " + (rep.updated_at || "")));
-        btn.addEventListener("click", () => renderReport(idx));
-        tabsEl.appendChild(btn);
-      }});
-
-      renderReport(0);
+      render();
     }})();
   </script>
 </body>
