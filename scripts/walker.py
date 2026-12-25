@@ -496,13 +496,13 @@ def _render_cli_report(
             "",
             "## Summary",
             "",
-            "| Candidate | Avg Score | Pass Rate | Avg Latency (s) | Avg Chars |",
-            "| :--- | ---: | ---: | ---: | ---: |",
+            "| Candidate | Rule Chars | Avg Score | Pass Rate | Avg Latency (s) | Avg Chars |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for s in summaries:
         lines.append(
-            f"| `{s['id']}` | {s['avg_score']:.1f} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s['avg_chars']:.0f} |"
+            f"| `{s['id']}` | {s['prompt_chars']} | {s['avg_score']:.1f} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s['avg_chars']:.0f} |"
         )
     lines.extend(["", "## Per-Case Results", ""])
     for d in details:
@@ -585,6 +585,7 @@ def _run_arena_cli(
         summaries.append(
             {
                 "id": cid,
+                "prompt_chars": len(prefix),
                 "avg_score": sum(scores) / total,
                 "passed": pass_count,
                 "total": total,
@@ -606,21 +607,24 @@ def _run_arena_cli(
     promotion = ""
     challengers = [s for s in summaries if s["id"].startswith("challenger_")]
     if challengers:
-        champ_chars = by_id["champion"]["avg_chars"]
-        best = max(challengers, key=lambda s: (s["avg_score"], -s["avg_chars"]))
+        champ_prompt_chars = by_id["champion"]["prompt_chars"]
+        best = max(challengers, key=lambda s: (s["avg_score"], -s["prompt_chars"], -s["avg_chars"]))
+        if champ_prompt_chars > 0:
+            size_reduction_pct = (1.0 - best["prompt_chars"] / champ_prompt_chars) * 100.0
+            size_note = f"rule {best['prompt_chars']} vs {champ_prompt_chars} chars, {-size_reduction_pct:+.0f}%"
+        else:
+            size_note = f"rule {best['prompt_chars']} vs {champ_prompt_chars} chars"
         if best["avg_score"] > champ_score or (
             best["avg_score"] >= champ_score - 2
-            and champ_chars > 0
-            and best["avg_chars"] < champ_chars * 0.75
+            and champ_prompt_chars > 0
+            and best["prompt_chars"] < champ_prompt_chars * 0.70
         ):
             promotion = (
-                f"PROMOTE {best['id']} (score {best['avg_score']:.1f} vs {champ_score:.1f}, "
-                f"chars {best['avg_chars']:.0f} vs {champ_chars:.0f})"
+                f"PROMOTE {best['id']} (score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note})"
             )
         else:
             promotion = (
-                f"KEEP champion (best challenger {best['id']}: score {best['avg_score']:.1f} vs {champ_score:.1f}, "
-                f"chars {best['avg_chars']:.0f} vs {champ_chars:.0f})"
+                f"KEEP champion (best challenger {best['id']}: score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note})"
             )
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -647,10 +651,11 @@ def _run_arena_cli(
 
     print("\n=== Scorecard ===")
     _print_table(
-        ["CANDIDATE", "AVG SCORE", "PASS RATE", "AVG LATENCY", "AVG CHARS"],
+        ["CANDIDATE", "RULE CHARS", "AVG SCORE", "PASS RATE", "AVG LATENCY", "AVG CHARS"],
         [
             [
                 s["id"],
+                str(s["prompt_chars"]),
                 f"{s['avg_score']:.1f}",
                 f"{s['passed']}/{s['total']} ({s['pass_rate']:.0f}%)",
                 f"{s['avg_latency']:.1f}s",
