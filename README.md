@@ -1,0 +1,81 @@
+# skill-walker
+
+> don't sleep. use skill-walker.
+
+AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프롬프트·스킬·하네스는 자산이 아니라 부채가 됩니다. `skill-walker`는 **스킬·하네스·룰·에이전트 구현체는 언제든 교체 가능한 소모품**으로 취급하고, **문제 정의(`meta.yaml`)와 평가셋(`evals/`)만 영구 자산**으로 축적해 지속적으로 진화·검증·도태시키는 개인용 프레임워크입니다.
+
+## 핵심 개념
+
+1. **구현체는 교체, 평가셋은 축적**
+   - `assets/<name>/meta.yaml`: 해결하려는 문제, 입출력, 제약 조건(토큰·길이 등)
+   - `assets/<name>/evals/dev.yaml`: 실패 로그를 모아 최적화에 사용하는 개발셋
+   - `assets/<name>/evals/holdout.yaml`: 최종 승격 심사에만 사용하는 비공개 검증셋
+2. **4파전 Arena (대수면 감지기 포함)**
+   - **Champion**: 현재 운영 중인 스킬·하네스
+   - **Bare (대수면 대조군)**: 스킬·하네스 없이 최신 모델 순정 호출. Bare가 Champion과 동점이거나 우세하면 해당 구현체의 단순화·제거를 제안합니다.
+   - **Challenger A (점진 개선)**: 기존 구현체 + `dev.yaml` 실패 트레이스 기반 리팩토링
+   - **Challenger B (패러다임 전환)**: 기존 구현체를 숨기고 `meta.yaml` + 최신 `radar/patterns/`만으로 새로 설계한 대안 (예: 장황한 프롬프트 → 짧은 스크립트 + 최소 스킬)
+3. **메타 자기 개선 & 안전 경계**
+   - `skill-walker` 자체도 `assets/skill-walker/`에 등록되어 동일한 루프로 노후화를 점검합니다.
+   - 단, **최적화 에이전트는 `holdout.yaml` 열람·수정과 최종 머지 권한을 절대 갖지 않습니다.** Reward Hacking과 과적합을 막는 고정 경계입니다.
+
+## 디렉터리 구조
+
+```text
+skill-walker/
+├── walker.yaml                     # 전역 설정 (기본 모델, 예산, 경로, Arena 후보)
+├── radar/
+│   ├── sources.yaml                # 감시할 공식 릴리즈 노트·가이드·벤치마크
+│   └── patterns/
+│       └── 2026-12-baseline.md     # 적용 가능한 최신 패턴 카드
+├── assets/
+│   ├── _template/                  # 신규 자산 등록 템플릿
+│   └── skill-walker/               # 메타 스킬 (자기 개선 대상)
+│       ├── SKILL.md
+│       ├── meta.yaml
+│       └── evals/
+│           ├── dev.yaml
+│           └── holdout.yaml
+├── scripts/
+│   └── walker.py                   # 의존성 없는 Python 표준 라이브러리 CLI
+└── reports/                        # Arena 실행 결과 리포트 저장 위치
+```
+
+## 빠른 시작
+
+Python 3.10+ 표준 라이브러리만 사용하며 별도 `pip install`이 필요 없습니다. 실제 Arena 실행 시에는 `npx`를 통해 Promptfoo를 호출합니다.
+
+```bash
+# 전체 상태 요약
+python3 scripts/walker.py status
+
+# 등록된 자산 목록
+python3 scripts/walker.py list
+
+# 새 스킬·하네스·룰·에이전트 등록
+python3 scripts/walker.py init commit-message \
+  --kind skill \
+  --source ~/.agents/skills/commit-message/SKILL.md \
+  --description "한국어 커밋 메시지 작성 규칙 및 워크플로우"
+
+# 실사용 실패 케이스를 dev 평가셋에 즉시 캡처
+python3 scripts/walker.py capture commit-message \
+  --input "문서 README만 수정한 diff" \
+  --expected "docs가 아니라 chore 타입을 사용하고 마침표 없는 한국어 제목 생성" \
+  --reason "타입 규칙 누락 방지"
+
+# 4파전 Arena 실행 계획 확인 (드라이런)
+python3 scripts/walker.py arena skill-walker --dry-run
+
+# 실제 Promptfoo 평가 실행
+python3 scripts/walker.py arena skill-walker --split holdout
+```
+
+## 후보(Challenger) 배치 규칙
+
+자산 디렉터리 아래 `candidates/` 폴더에 파일을 두면 `arena` 명령이 자동으로 감지해 후보 매트릭스에 포함합니다.
+
+- `assets/<name>/candidates/challenger_a.md` — 점진 개선 후보
+- `assets/<name>/candidates/challenger_b.md` — 패러다임 전환 후보
+
+`bare` 대조군은 항상 자동으로 포함됩니다.

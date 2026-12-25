@@ -1,0 +1,32 @@
+# External sources to monitor for methodology & model evolution
+
+sources:
+  - id: anthropic-docs
+    name: Anthropic Prompt & Agent Engineering
+    url: https://docs.anthropic.com/en/docs/build-with-claude/prompt-engineering/overview
+    kind: guide
+    cadence: weekly
+
+  - id: openai-guides
+    name: OpenAI Model Release Notes & Guides
+    url: https://platform.openai.com/docs/guides/prompt-engineering
+    kind: guide
+    cadence: weekly
+
+  - id: google-gemini-docs
+    name: Google Gemini API Release Notes
+    url: https://ai.google.dev/gemini-api/docs/changelog
+    kind: release_notes
+    cadence: weekly
+
+  - id: dspy-gepa
+    name: DSPy & GEPA Reflective Optimization
+    url: https://github.com/stanfordnlp/dspy
+    kind: framework
+    cadence: monthly
+
+  - id: harness-benchmarks
+    name: SWE-bench / GAIA / Dynamic Agent Eval Papers
+    url: https://arxiv.org/list/cs.AI/recent
+    kind: research
+    cadence: monthly

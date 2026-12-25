@@ -1,0 +1,12 @@
+# Asset manifest (permanent specification)
+name: __NAME__
+kind: __KIND__
+description: "__DESCRIPTION__"
+source_path: "__SOURCE_PATH__"
+entry_file: SKILL.md
+owner: personal
+last_verified: ""
+
+constraints:
+  max_tokens: 2000
+  max_lines: 200

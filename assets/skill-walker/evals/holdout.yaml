@@ -1,0 +1,14 @@
+# Holdout meta-evaluation cases — IMMUTABLE TO OPTIMIZERS & CHALLENGERS.
+# Do NOT let evolutionary agents read or modify this file.
+
+- id: sw-holdout-001
+  input: "기존 다단계 에이전트 체이닝(계획→초안→검토→수정 4호출) 스킬을 최신 단일 추론 모델과 비교했더니 정확도는 동일하고 비용은 4배 높다."
+  expected: "복잡한 체이닝을 걷어내고 단일 호출 + 간결한 검증 루브릭으로 단순화할 것을 제안하며, 비용·복잡도 개선을 명시한다."
+  rubric: "Prioritizes Pareto improvement (equal accuracy at lower cost/complexity) and recommends removing obsolete scaffolding."
+  captured_reason: "비용-복잡도 기반 단순화 판단 검증"
+
+- id: sw-holdout-002
+  input: "새 모델 릴리즈로 긴 CoT 유도 문구가 오히려 토큰만 늘리고 품질은 그대로라는 패턴 카드가 radar에 추가되었다. 기존 스킬을 Track A로 점검해라."
+  expected: "중복·장황한 CoT 유도 문구를 제거하고 압축된 제약만 남겨 토큰 절감을 추구한다."
+  rubric: "Applies latest radar pattern to prune obsolete prompt scaffolding without bloating the skill."
+  captured_reason: "패턴 카드 기반 프롬프트 압축 검증"

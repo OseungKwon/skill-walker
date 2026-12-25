@@ -1,0 +1,21 @@
+# skill-walker global configuration
+
+default_provider: openai:gpt-4.1
+bare_model: openai:gpt-4.1
+
+budget:
+  max_tokens_per_eval: 4000
+  max_runs_per_arena: 40
+
+paths:
+  assets: assets
+  radar: radar
+  reports: reports
+
+arena:
+  default_split: holdout
+  candidates:
+    - champion
+    - bare
+    - challenger_a
+    - challenger_b

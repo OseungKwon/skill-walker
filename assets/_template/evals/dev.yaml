@@ -1,0 +1,9 @@
+# Development evaluation cases (used by Track A optimization).
+# Capture real production failures here with:
+#   python3 scripts/walker.py capture <name> --input "..." --expected "..." --split dev
+
+- id: dev-001
+  input: "Replace with a representative task input"
+  expected: "Replace with the desired outcome or constraint"
+  rubric: "Accurate, concise, and follows all constraints in meta.yaml"
+  captured_reason: "Initial template case"
