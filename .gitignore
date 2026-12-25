@@ -9,5 +9,6 @@ reports/*.json
 reports/*.promptfoo.json
 reports/*.html
 reports/*-report.md
+reports/*-critic-*.md
 assets/*/candidates/
 backups/

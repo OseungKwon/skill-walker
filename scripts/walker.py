@@ -1427,6 +1427,95 @@ def cmd_view(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_critic(args: argparse.Namespace) -> int:
+    asset_dir = ASSETS_DIR / args.name
+    if not asset_dir.is_dir():
+        print(f"Error: asset '{args.name}' not found under {ASSETS_DIR}", file=sys.stderr)
+        return 1
+
+    meta_path = asset_dir / "meta.yaml"
+    dev_path = asset_dir / "evals" / "dev.yaml"
+    if not meta_path.exists():
+        print(f"Error: missing {meta_path}", file=sys.stderr)
+        return 1
+    if not dev_path.exists():
+        print(f"Error: missing {dev_path}", file=sys.stderr)
+        return 1
+
+    meta = parse_simple_mapping_yaml(meta_path)
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    champion_path = _resolve_champion_path(asset_dir, meta)
+    if champion_path is None:
+        print(f"Error: champion file not found for '{args.name}'", file=sys.stderr)
+        return 1
+
+    # Strict boundary: NEVER read evals/holdout.yaml or per-case holdout details.
+    latest_radar_path, radar_text = _latest_radar_pattern()
+    latest_report = _find_latest_holdout_report(args.name)
+    aggregate_summary = "(no holdout report yet)"
+    if latest_report is not None:
+        raw_rep = _load_json_state(latest_report)
+        if raw_rep:
+            sanitized = {
+                "model": raw_rep.get("model", "default"),
+                "verdict": raw_rep.get("verdict", ""),
+                "promotion": raw_rep.get("promotion", ""),
+                "summaries": raw_rep.get("summaries", []),
+            }
+            aggregate_summary = json.dumps(sanitized, ensure_ascii=False, indent=2)
+
+    target_path = REPORTS_DIR / f"{args.name}-critic-{dt.date.today().isoformat()}.md"
+    print(f"Critic (Track C): {args.name} (kind={meta.get('kind', 'unknown')}, cli={cli_name}, model={model or 'default'})")
+    print(f"  meta.yaml    : {meta_path}")
+    print(f"  champion     : {champion_path}")
+    print(f"  dev.yaml     : {dev_path}")
+    print("  holdout.yaml : EXCLUDED (aggregate metrics only)")
+    print(f"  radar        : {latest_radar_path.name if latest_radar_path else 'none'}")
+    print(f"  report       : {target_path}")
+
+    if args.dry_run:
+        print("\n[dry-run] Critic plan validated. No CLI call performed.")
+        return 0
+
+    meta_text = meta_path.read_text(encoding="utf-8")
+    champion_text = champion_path.read_text(encoding="utf-8")
+    dev_text = dev_path.read_text(encoding="utf-8")
+
+    critic_prompt = (
+        "너는 skill-walker의 Track C (초기 설계 결함 진단 Critic)다.\n"
+        "구현 문구를 다듬지 말고, **이 자산의 문제 정의·역할 범위·실행 계층 자체가 올바르게 설계됐는지** 냉정하게 진단해라.\n"
+        "아래 5개 섹션으로 간결한 한국어 마크다운 리포트만 출력해라:\n"
+        "1. `## Design Verdict`: `KEEP_SCOPE` | `SPLIT` | `EXTRACT_CODE_OR_HOOK` | `COMPRESS` | `RETIRE` 중 하나 + 한 줄 근거\n"
+        "2. `## 의도·설계 정합성`: `north_star`·`non_goals`와 현재 구현 사이의 충돌·표류 위험\n"
+        "3. `## 계층 재배치 제안`: 최신 Radar 패턴을 기준으로 `SKILL.md` / `rules/` / `scripts/` / 라이프사이클 훅(`PreToolUse`·`PostToolUse`) / `references/` 중 어디로 옮겨야 할지\n"
+        "4. `## 평가셋 공백 진단`: `dev.yaml`에 빠져 있는 엣지케이스 또는 부정/과교정 방지(guardrail) 케이스\n"
+        "5. `## 권장 다음 액션`: 바로 실행 가능한 1~3개 항목\n\n"
+        f"## meta.yaml\n```yaml\n{meta_text}\n```\n\n"
+        f"## Aggregate Arena Metrics (no holdout cases)\n```json\n{aggregate_summary}\n```\n\n"
+        f"## dev.yaml\n```yaml\n{dev_text}\n```\n\n"
+        f"## Latest Radar Patterns\n{radar_text}\n\n"
+        f"## Champion ({champion_path.name})\n{champion_text}\n"
+    )
+    print(f"  Diagnosing design via {cli_name}...", flush=True)
+    diagnosis, elapsed = _run_cli_prompt(
+        cli_name, critic_prompt, timeout=180, isolated=True, model=model
+    )
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    header = (
+        f"# skill-walker Design Critic (Track C): `{args.name}`\n\n"
+        f"- Date: {dt.datetime.now().isoformat(timespec='seconds')}\n"
+        f"- Engine: `cli` (`{cli_name}`, model=`{model or 'default'}`)\n"
+        f"- Holdout cases: EXCLUDED (aggregate metrics only)\n\n"
+    )
+    full_report = header + diagnosis + "\n"
+    target_path.write_text(full_report, encoding="utf-8")
+    print(f"\nSaved critic report to {target_path} [{elapsed:.1f}s]\n")
+    print(diagnosis)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="walker",
@@ -1493,6 +1582,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_promote.add_argument("--apply", action="store_true", help="Backup champion and apply candidate")
     p_promote.add_argument("--full-diff", action="store_true", help="Show full unified diff")
     p_promote.set_defaults(func=cmd_promote)
+
+    p_critic = sub.add_parser("critic", help="Diagnose structural design flaws (Track C, holdout cases excluded)")
+    p_critic.add_argument("name", help="Registered asset name")
+    p_critic.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
+    p_critic.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
+    p_critic.add_argument("--dry-run", action="store_true", help="Print plan without running CLI")
+    p_critic.set_defaults(func=cmd_critic)
 
     p_walk = sub.add_parser("walk", help="Run dirty-check radar + evolve + arena and emit one briefing")
     p_walk.add_argument("--all", action="store_true", help="Force walking all assets (bypass dirty check)")

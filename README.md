@@ -92,6 +92,9 @@ python3 scripts/walker.py promote writing challenger_a
 # 원본 백업 후 안전 반영 (HITL 최종 승인)
 python3 scripts/walker.py promote writing challenger_a --apply
 
+# Track C — 초기 설계 결함 진단 (holdout 케이스 비공개, 집계 지표만 참고)
+python3 scripts/walker.py critic coding-test-coach --cli antigravity
+
 # Dirty Check 기반 전체 순회 (변경/노후 자산만 실행 후 단일 브리핑 생성)
 python3 scripts/walker.py walk --dry-run
 python3 scripts/walker.py walk --cli antigravity
