@@ -1576,6 +1576,23 @@ def cmd_view(args: argparse.Namespace) -> int:
         )
         return 1
 
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    pricing_cfg = cfg.get("pricing", {}) if isinstance(cfg.get("pricing"), dict) else {}
+    try:
+        input_per_1m = float(pricing_cfg.get("input_per_1m", 3.0))
+    except (TypeError, ValueError):
+        input_per_1m = 3.0
+    try:
+        output_per_1m = float(pricing_cfg.get("output_per_1m", 15.0))
+    except (TypeError, ValueError):
+        output_per_1m = 15.0
+    try:
+        chars_per_token = float(pricing_cfg.get("chars_per_token", 2.5))
+        if chars_per_token <= 0:
+            chars_per_token = 2.5
+    except (TypeError, ValueError):
+        chars_per_token = 2.5
+
     reports: list[dict[str, Any]] = []
     for rf in result_files:
         data = _load_json_state(rf)
@@ -1588,6 +1605,7 @@ def cmd_view(args: argparse.Namespace) -> int:
             "%Y-%m-%d %H:%M"
         )
         diffs: dict[str, list[str]] = {}
+        cand_char_map: dict[str, int] = {"bare": 0}
         if asset_name:
             asset_dir = ASSETS_DIR / asset_name
             eval_path = asset_dir / "evals" / f"{split_name}.yaml"
@@ -1609,25 +1627,62 @@ def cmd_view(args: argparse.Namespace) -> int:
                         detail["rubric"] = src_case.get("rubric", "")
             meta_path = asset_dir / "meta.yaml"
             candidates_dir = asset_dir / "candidates"
-            if meta_path.is_file() and candidates_dir.is_dir():
+            if meta_path.is_file():
                 meta = parse_simple_mapping_yaml(meta_path)
                 champ_path = _resolve_champion_path(asset_dir, meta)
                 if champ_path is not None and champ_path.is_file():
-                    champ_lines = champ_path.read_text(encoding="utf-8").splitlines()
-                    for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
-                        cand_lines = cand_file.read_text(encoding="utf-8").splitlines()
-                        diff = list(
-                            difflib.unified_diff(
-                                champ_lines,
-                                cand_lines,
-                                fromfile=champ_path.name,
-                                tofile=cand_file.name,
-                                lineterm="",
-                                n=2,
+                    champ_text = champ_path.read_text(encoding="utf-8")
+                    cand_char_map["champion"] = len(champ_text)
+                    champ_lines = champ_text.splitlines()
+                    if candidates_dir.is_dir():
+                        for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
+                            cand_text = cand_file.read_text(encoding="utf-8")
+                            cand_char_map[cand_file.stem] = len(cand_text)
+                            cand_lines = cand_text.splitlines()
+                            diff = list(
+                                difflib.unified_diff(
+                                    champ_lines,
+                                    cand_lines,
+                                    fromfile=champ_path.name,
+                                    tofile=cand_file.name,
+                                    lineterm="",
+                                    n=2,
+                                )
                             )
-                        )
-                        if diff:
-                            diffs[cand_file.stem] = diff[:400]
+                            if diff:
+                                diffs[cand_file.stem] = diff[:400]
+
+        input_lengths = [
+            len(str(d.get("input", "")))
+            for d in data.get("details", [])
+            if isinstance(d, dict) and d.get("input")
+        ]
+        avg_input_chars = (sum(input_lengths) / len(input_lengths)) if input_lengths else 120.0
+
+        for summary in data.get("summaries", []):
+            if not isinstance(summary, dict):
+                continue
+            sid = str(summary.get("id", ""))
+            raw_prompt_chars = summary.get("prompt_chars")
+            if raw_prompt_chars is None or (sid != "bare" and int(raw_prompt_chars or 0) == 0):
+                if sid in cand_char_map:
+                    summary["prompt_chars"] = cand_char_map[sid]
+            prompt_chars = int(summary.get("prompt_chars", 0) or 0)
+            avg_out_chars = float(summary.get("avg_chars", 0) or 0.0)
+            est_in_tok = round((prompt_chars + avg_input_chars) / chars_per_token)
+            est_out_tok = round(avg_out_chars / chars_per_token)
+            est_cost_1k = (
+                (est_in_tok * input_per_1m + est_out_tok * output_per_1m) / 1_000_000.0
+            ) * 1000.0
+            summary["est_input_tokens"] = est_in_tok
+            summary["est_output_tokens"] = est_out_tok
+            summary["est_cost_per_1k"] = round(est_cost_1k, 4)
+
+        data["pricing"] = {
+            "input_per_1m": input_per_1m,
+            "output_per_1m": output_per_1m,
+            "chars_per_token": chars_per_token,
+        }
         data["diffs"] = diffs
         reports.append(data)
 

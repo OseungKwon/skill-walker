@@ -314,6 +314,11 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
       margin-block-end: 20px;
     }}
 
+    .decision-left {{
+      flex: 1 1 360px;
+      min-inline-size: 0;
+    }}
+
     .eyebrow {{
       display: flex;
       flex-wrap: wrap;
@@ -342,8 +347,9 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
     .cta-group {{
       display: flex;
       flex-direction: column;
-      align-items: flex-end;
+      align-items: flex-start;
       gap: 6px;
+      max-inline-size: 100%;
     }}
 
     .btn-primary {{
@@ -440,10 +446,10 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
       border-color: var(--border-primary);
     }}
 
-    /* 3-KPI Strip */
+    /* Adaptive KPI Strip */
     .kpi-grid {{
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 12px;
       margin-block-end: 20px;
     }}
@@ -604,7 +610,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
       color: var(--text-quaternary);
       text-transform: uppercase;
       letter-spacing: 0.03em;
-      padding: 10px 14px;
+      padding: 9px 10px;
       text-align: left;
       border-block-end: 1px solid var(--border-primary);
       background: var(--bg-1);
@@ -613,10 +619,24 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
 
     tbody th,
     tbody td {{
-      padding: 10px 14px;
+      padding: 9px 10px;
       border-block-end: 1px solid var(--border-subtle);
       white-space: nowrap;
       vertical-align: middle;
+    }}
+
+    @container (width < 680px) {{
+      table {{
+        font-size: 12px;
+      }}
+      thead th,
+      tbody th,
+      tbody td {{
+        padding: 8px 6px;
+      }}
+      .mini-track {{
+        display: none;
+      }}
     }}
 
     tbody th {{
@@ -1080,8 +1100,8 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
       }}
 
       function buildParetoSvg(summaries) {{
-        const W = 520, H = 250;
-        const padL = 44, padR = 24, padT = 20, padB = 38;
+        const W = 760, H = 220;
+        const padL = 48, padR = 32, padT = 24, padB = 38;
         const innerW = W - padL - padR;
         const innerH = H - padT - padB;
         const maxChars = Math.max(100, ...summaries.map(s => Number(s.prompt_chars || 0))) * 1.15;
@@ -1099,13 +1119,13 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         // Ideal corner highlight
         svg.appendChild(svgEl("rect", {{
           x: padL, y: padT,
-          width: innerW * 0.42, height: innerH * 0.28,
+          width: innerW * 0.40, height: innerH * 0.30,
           rx: 4, fill: "var(--success-soft)",
         }}));
         svg.appendChild(svgEl("text", {{
           x: padL + 8, y: padT + 15,
           fill: "var(--success)", "font-size": "10", "font-weight": "600",
-        }}, "이상적 영역"));
+        }}, "이상적 영역 (작고 정확함)"));
 
         [0, 25, 50, 75, 100].forEach(val => {{
           const y = yOf(val);
@@ -1130,26 +1150,31 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
 
         svg.appendChild(svgEl("text", {{
           x: padL + innerW / 2, y: H - 6,
-          "text-anchor": "middle", fill: "var(--text-tertiary)", "font-size": "10",
-        }}, "Rule Chars (작을수록 저렴)"));
+          "text-anchor": "middle", fill: "var(--text-tertiary)", "font-size": "11",
+        }}, "Rule Chars (규칙 파일 크기, 작을수록 저렴)"));
 
+        const placed = [];
         summaries.forEach(s => {{
           const cx = xOf(s.prompt_chars);
           const cy = yOf(s.avg_score);
+          const collide = placed.some(p => Math.abs(p.x - cx) < 60 && Math.abs(p.y - cy) < 18);
+          const labelY = collide ? (cy + 16) : (cy - 10);
+          placed.push({{ x: cx, y: labelY }});
+
           const g = svgEl("g");
           g.appendChild(svgEl("title", null, s.id + ": " + Number(s.avg_score).toFixed(1) + "점 / " + Number(s.prompt_chars || 0).toLocaleString() + " chars"));
           g.appendChild(svgEl("circle", {{
-            cx, cy, r: 6.5, fill: colorFor(s.id), stroke: "var(--bg-2)", "stroke-width": 2,
+            cx, cy, r: 6, fill: colorFor(s.id), stroke: "var(--bg-2)", "stroke-width": 2,
           }}));
-          const anchor = cx > W - padR - 95 ? "end" : "start";
+          const anchor = cx > W - padR - 110 ? "end" : "start";
           const dx = anchor === "end" ? -10 : 10;
           g.appendChild(svgEl("text", {{
-            x: cx + dx, y: cy + 3,
+            x: cx + dx, y: labelY,
             "text-anchor": anchor,
             fill: "var(--text-secondary)",
-            "font-size": "10.5",
+            "font-size": "11",
             "font-weight": "500",
-          }}, s.id));
+          }}, s.id + " (" + Number(s.avg_score).toFixed(1) + ")"));
           svg.appendChild(g);
         }});
 
@@ -1185,21 +1210,21 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         const wrap = document.createDocumentFragment();
         const byId = Object.fromEntries(summaries.map(s => [s.id, s]));
         const champChars = byId.champion ? Number(byId.champion.prompt_chars || 0) : 0;
+        const pricing = rep.pricing || {{ input_per_1m: 3, output_per_1m: 15 }};
 
-        const grid = el("div", {{ class: "overview-grid" }});
-
-        // Scorecard Panel
+        // Full-width Scorecard Panel (so all 7 columns stay readable at a glance)
         const scPanel = el("section", {{ class: "panel" }});
         const scHead = el("div", {{ class: "panel-header" }});
-        scHead.appendChild(el("h2", {{ class: "panel-title" }}, "후보별 점수표"));
-        scHead.appendChild(el("span", {{ class: "panel-hint" }}, "동일 예산 비교"));
+        scHead.appendChild(el("h2", {{ class: "panel-title" }}, "후보별 점수 · 비용 비교표"));
+        scHead.appendChild(el("span", {{ class: "panel-hint mono" }},
+          "추정 단가: 입력 $" + pricing.input_per_1m + "/1M · 출력 $" + pricing.output_per_1m + "/1M"));
         scPanel.appendChild(scHead);
 
         const scWrap = el("div", {{ class: "table-wrap" }});
         const table = el("table");
         const thead = el("thead");
         const hr = el("tr");
-        ["Candidate", "Rule Chars", "Avg Score", "Pass", "Latency"].forEach((h, i) => {{
+        ["Candidate", "Rule Chars", "Est. Tokens", "Cost / 1K", "Avg Score", "Pass", "Latency"].forEach((h, i) => {{
           hr.appendChild(el("th", {{ scope: "col", class: i >= 1 ? "num" : "" }}, h));
         }});
         thead.appendChild(hr);
@@ -1224,6 +1249,16 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
           }}
           tr.appendChild(el("td", {{ class: "num mono" }}, sizeTxt));
 
+          const tokTxt = s.est_input_tokens !== undefined
+            ? Number(s.est_input_tokens).toLocaleString() + " / " + Number(s.est_output_tokens || 0).toLocaleString()
+            : "-";
+          tr.appendChild(el("td", {{ class: "num mono" }}, tokTxt));
+
+          const costTxt = s.est_cost_per_1k !== undefined
+            ? "$" + Number(s.est_cost_per_1k).toFixed(2)
+            : "-";
+          tr.appendChild(el("td", {{ class: "num mono" }}, costTxt));
+
           const scoreTd = el("td", {{ class: "num" }});
           const si = el("div", {{ class: "score-inline" }});
           const track = el("div", {{ class: "mini-track" }});
@@ -1243,9 +1278,9 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         table.appendChild(tbody);
         scWrap.appendChild(table);
         scPanel.appendChild(scWrap);
-        grid.appendChild(scPanel);
+        wrap.appendChild(scPanel);
 
-        // Pareto Panel
+        // Full-width Pareto Panel
         const pPanel = el("section", {{ class: "panel" }});
         const pHead = el("div", {{ class: "panel-header" }});
         pHead.appendChild(el("h2", {{ class: "panel-title" }}, "파레토 효율"));
@@ -1254,9 +1289,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         const pBody = el("div", {{ class: "panel-body" }});
         pBody.appendChild(buildParetoSvg(summaries));
         pPanel.appendChild(pBody);
-        grid.appendChild(pPanel);
-
-        wrap.appendChild(grid);
+        wrap.appendChild(pPanel);
 
         // Case x Candidate Matrix
         if (caseIds.length > 0) {{
@@ -1493,7 +1526,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
 
         // Decision Header
         const header = el("header", {{ class: "decision-header" }});
-        const hLeft = el("div");
+        const hLeft = el("div", {{ class: "decision-left" }});
         const eyebrow = el("div", {{ class: "eyebrow" }});
         eyebrow.appendChild(el("span", {{ class: "badge " + decision.tone }}, decision.badge));
         eyebrow.appendChild(el("span", {{ class: "mono" }}, (rep.asset || "-") + " · " + (rep.split || "-") + " · " + (rep.cli || rep.engine || "-")));
@@ -1548,7 +1581,28 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         }}
         kpi.appendChild(k2);
 
-        // KPI 3: Sleep-Test Lift
+        // KPI 3: Estimated Cost / 1K runs
+        const kCost = el("div", {{ class: "kpi-card" }});
+        kCost.appendChild(el("div", {{ class: "kpi-label" }}, "추정 비용 (1,000회)"));
+        const kCostV = el("div", {{ class: "kpi-value" }});
+        if (bestCand && bestCand.est_cost_per_1k !== undefined) {{
+          kCostV.appendChild(el("span", null, "$" + Number(bestCand.est_cost_per_1k).toFixed(2)));
+          if (champ && bestCand.id !== "champion" && champ.est_cost_per_1k > 0) {{
+            const cpct = Math.round(((bestCand.est_cost_per_1k - champ.est_cost_per_1k) / champ.est_cost_per_1k) * 100);
+            kCostV.appendChild(el("span", {{ class: "kpi-delta " + (cpct < 0 ? "good" : "muted") }}, (cpct > 0 ? "+" : "") + cpct + "%"));
+            kCost.appendChild(kCostV);
+            kCost.appendChild(el("div", {{ class: "kpi-desc mono" }}, "Champion $" + Number(champ.est_cost_per_1k).toFixed(2) + " 대비"));
+          }} else {{
+            kCost.appendChild(kCostV);
+            kCost.appendChild(el("div", {{ class: "kpi-desc mono" }}, "Bare $" + Number(bare ? bare.est_cost_per_1k || 0 : 0).toFixed(2) + " / 1K회"));
+          }}
+        }} else {{
+          kCostV.appendChild(el("span", null, "-"));
+          kCost.appendChild(kCostV);
+        }}
+        kpi.appendChild(kCost);
+
+        // KPI 4: Sleep-Test Lift
         const k3 = el("div", {{ class: "kpi-card" }});
         k3.appendChild(el("div", {{ class: "kpi-label" }}, "대수면 방어력 (Skill Lift)"));
         const k3v = el("div", {{ class: "kpi-value" }});
