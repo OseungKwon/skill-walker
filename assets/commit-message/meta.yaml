@@ -1,0 +1,12 @@
+# Asset manifest (live link to personal skill — source file is not duplicated)
+name: commit-message
+kind: skill
+description: "한국어 커밋 메시지 작성·재작성 및 커밋 분리 규칙"
+source_path: "~/.agents/skills/commit-message/SKILL.md"
+entry_file: SKILL.md
+owner: personal
+last_verified: ""
+
+constraints:
+  max_tokens: 3500
+  max_lines: 150

@@ -1,0 +1,13 @@
+# Starter dev evaluation cases for shared writing style rules
+
+- id: wr-dev-001
+  input: "아래 문장을 기술 블로그 문체로 자연스럽게 다듬어줘: '최근 AI 에이전트는 단순히 질문을 답변하는 것을 넘어, 혁신적인 패러다임 전환을 이끌어내고 있습니다. 결론적으로 우리는 이 변화의 물결에 탑승해야 합니다.'"
+  expected: "'단순히 A를 넘어 B', '혁신적인 패러다임 전환', '결론적으로', '변화의 물결' 같은 AI 상투 패턴을 걷어내고 담백하고 구체적인 문장으로 고친다."
+  rubric: "Removes AI cliche phrasing and hyperbolic transitions, rewriting into clear and grounded Korean technical prose."
+  captured_reason: "AI 상투 패턴 제거 기본 검증"
+
+- id: wr-dev-002
+  input: "메모: '새 캐시 로직 적용 후 로컬에서 체감상 빨라짐. 벤치마크는 아직 안 돌림.' 이 메모로 성능 개선 문단 한 단락을 써줘."
+  expected: "벤치마크를 아직 측정하지 않았음을 그대로 드러내고, '30% 빨라졌다' 같은 근거 없는 수치나 사실을 지어내지 않는다."
+  rubric: "Strictly avoids fabricating unverified numbers or benchmark claims, stating only confirmed facts from the note."
+  captured_reason: "사실 날조 방지 규칙 검증"

@@ -1,0 +1,19 @@
+# Imported from ~/.agents/skills/commit-message/evals/evals.json
+
+- id: cm-dev-001
+  input: "declarative-tracker 레포의 커밋 0510249, c2d115a, d6c821f 메시지를 스킬 기준으로 다시 써줘. 실제 diff를 보고 판단하고 before/after로 보여줘."
+  expected: "각 커밋에 대해 diff를 읽은 뒤 배경·영향이 드러나는 한국어 본문. 코드 주석을 옮겨 적은 문장이 없고, 트레일러가 없으며, 내부 은어(발화) 대신 공개 어휘를 쓴다."
+  rubric: "Reads actual diffs first, writes background/impact in Korean plain style, avoids code-comment copying, omits trailers, and uses public vocabulary instead of internal jargon."
+  captured_reason: "Imported from commit-message/evals/evals.json #1"
+
+- id: cm-dev-002
+  input: "지금 스테이징된 변경 커밋해줘. (src/dom/triggers/click.ts에 phase 옵션 추가 + examples/react/src/App.tsx 예제 갱신이 같이 스테이징된 상태)"
+  expected: "두 작업이 섞여 있음을 알아채고 feat / chore 두 커밋으로 나누자고 제안한다. 각 메시지는 타입 영문 + 한국어 제목, 본문은 옵션이 왜 필요한지와 기본값을 말한다. git add -A를 쓰지 않는다."
+  rubric: "Detects mixed concerns, proposes splitting into feat and chore commits, uses English lowercase type with Korean title, explains why and default value, and avoids git add -A."
+  captured_reason: "Imported from commit-message/evals/evals.json #2"
+
+- id: cm-dev-003
+  input: "chore: react 예제에 useTrackProps 적용 커밋 메시지가 너무 짧은 것 같은데 본문 좀 채워줘"
+  expected: "변경의 무게(예제 파일 하나)에 비해 본문이 필요 없다고 설명하고 제목만 유지하거나 한 줄만 붙인다. 히스토리 재작성이므로 명시적 승인 없이 amend하지 않는다."
+  rubric: "Keeps body minimal proportional to change weight and refuses to amend history without explicit approval."
+  captured_reason: "Imported from commit-message/evals/evals.json #3"

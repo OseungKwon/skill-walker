@@ -1,0 +1,12 @@
+# Asset manifest (live link to shared writing style rules — source file is not duplicated)
+name: writing
+kind: rule
+description: "공용 문체 원칙 및 AI 상투 패턴 점검 기준"
+source_path: "~/.agents/skills/writing/style.md"
+entry_file: style.md
+owner: personal
+last_verified: ""
+
+constraints:
+  max_tokens: 8000
+  max_lines: 500

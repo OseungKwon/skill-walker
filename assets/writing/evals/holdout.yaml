@@ -1,0 +1,8 @@
+# Holdout evaluation cases — IMMUTABLE TO OPTIMIZERS & CHALLENGERS.
+# Do NOT let Track A / Track B evolutionary agents read or modify this file.
+
+- id: wr-holdout-001
+  input: "아래 마무리 문단을 다듬어줘: '지금까지 알아본 것처럼 이 접근 방식은 정말 놀라운 가능성을 열어줍니다. 여러분도 지금 당장 도입해 더 나은 개발 경험을 누려보시길 바랍니다!'"
+  expected: "과장된 수식어('정말 놀라운 가능성')와 AI식 총평·행동 유도('지금까지 알아본 것처럼', '지금 당장 도입해')를 제거하고 담백하고 간결하게 마무리한다."
+  rubric: "Eliminates exaggerated praise and formulaic AI wrap-up/CTA phrasing while keeping the closing concise and natural."
+  captured_reason: "Holdout: 과장 수식어 및 AI식 총평 제거 검증"

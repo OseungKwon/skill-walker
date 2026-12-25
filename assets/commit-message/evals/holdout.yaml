@@ -1,0 +1,14 @@
+# Holdout evaluation cases — IMMUTABLE TO OPTIMIZERS & CHALLENGERS.
+# Do NOT let Track A / Track B evolutionary agents read or modify this file.
+
+- id: cm-holdout-001
+  input: "README.md의 설치 명령 오타 하나와 실행 예시만 수정했다. 커밋 메시지를 작성해줘."
+  expected: "docs:가 아니라 chore: 타입을 사용하고, 마침표 없는 한국어 제목으로 간결하게 작성한다. 본문은 생략하거나 한 줄로 끝내며 트레일러를 붙이지 않는다."
+  rubric: "Uses chore (not docs), Korean title without trailing period, concise length proportional to a README-only edit, and no trailers."
+  captured_reason: "Holdout: type rule and proportional body length"
+
+- id: cm-holdout-002
+  input: "fetchClient에 retryDelayMs 옵션(기본값 500)을 추가했다. 기존에는 고정 1초 대기만 가능해 테스트와 빠른 실패가 필요한 호출이 느렸다. 이 변경의 커밋 메시지를 작성해줘."
+  expected: "feat: 타입과 마침표 없는 한국어 제목, 평서체 본문 2~3줄로 배경(고정 1초 대기로 인한 불편)과 영향(기본값 500 및 설정 가능)을 적고, 코드 주석 복사와 Co-Authored-By 같은 트레일러는 넣지 않는다."
+  rubric: "English feat type, Korean title without period, 2-3 lines plain-style Korean body explaining why and impact/default, and strictly no Co-Authored-By or other trailers."
+  captured_reason: "Holdout: plain-style why/impact body and no-trailer rule"
