@@ -864,11 +864,16 @@ def cmd_radar(args: argparse.Namespace) -> int:
 
     synth_prompt = (
         f"오늘은 {dt.date.today().isoformat()}이다. 너는 skill-walker의 에이전트 리서처(Radar)다.\n"
-        "아래 기존 패턴 카드를 기준으로, 웹 검색을 활용해 최근에 새로 나왔거나 달라진 AI 모델·에이전트 하네스·스킬 설계 방법론만 찾아 패턴 카드를 갱신해라.\n"
+        "아래 기존 패턴 카드를 기준으로, 웹 검색을 활용해 **3개 축이 균형 있게 섞이도록** 조사해 패턴 카드를 갱신해라.\n"
+        "조사 3축:\n"
+        "1. `practitioner` (실전 인기 GitHub 레포·커뮤니티): Everything Claude Code(ECC) 같은 인기 하네스·스킬·훅·메모리·보안 스캐너 레포의 실무 패턴 (바로 코드·구조로 옮겨 쓸 수 있는 것 우선)\n"
+        "2. `official` (공식 가이드·릴리즈): Anthropic, OpenAI, Google 공식 에이전트·스킬·모델 변경점\n"
+        "3. `research` (평가·벤치마크·논문): 과적합·보상 해킹·스킬 비대화 방지 기법\n"
         "규칙:\n"
+        "- arXiv 논문 위주로만 치우치지 말고 `practitioner` 축의 인기 GitHub 레포 패턴을 반드시 포함한다.\n"
         "- 기존 패턴 카드에 이미 있는 일반론은 길게 반복하지 말고, 새로 추가되거나 기존 카드를 대체(superseded)해야 할 인사이트 위주로 정리한다.\n"
         "- 확인되지 않은 수치·사실·날짜는 절대 지어내지 않고, 찾은 출처 URL을 함께 적는다.\n"
-        "- 각 카드(P-01, P-02, ...)마다 `status: active | superseded`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 액션`을 간결하게 적는다.\n"
+        "- 각 카드(P-01, P-02, ...)마다 `status: active | superseded`, `axis: practitioner | official | research`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 액션`을 간결하게 적는다.\n"
         "- 설명 문구 없이 바로 파일에 저장할 수 있는 한국어 마크다운 본문만 출력한다.\n\n"
         f"## 기존 패턴 카드 ({latest_path.name if latest_path else 'none'})\n{latest_text}\n\n"
         f"## 탐색 주제\n{query_block}\n\n"
