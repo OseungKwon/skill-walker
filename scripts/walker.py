@@ -356,6 +356,7 @@ def _run_cli_prompt(
     prompt: str,
     timeout: int = 120,
     isolated: bool = False,
+    model: str = "",
 ) -> tuple[str, float]:
     """Run a single headless prompt via a local authenticated AI CLI."""
     start = time.monotonic()
@@ -364,6 +365,8 @@ def _run_cli_prompt(
 
         if cli_name == "claude":
             cmd = ["claude", "-p"]
+            if model:
+                cmd.extend(["--model", model])
             proc = subprocess.run(
                 cmd,
                 input=prompt,
@@ -391,6 +394,8 @@ def _run_cli_prompt(
                     "--sandbox",
                     "read-only",
                 ]
+                if model:
+                    cmd.extend(["-m", model])
                 if isolated:
                     cmd.extend(["--ignore-user-config", "--ignore-rules"])
                 cmd.extend(["-o", str(out_path), "-"])
@@ -421,8 +426,10 @@ def _run_cli_prompt(
                 "--disable-slash-commands",
                 "--output-format",
                 "text",
-                f"-p={prompt}",
             ]
+            if model:
+                cmd.extend(["--model", model])
+            cmd.append(f"-p={prompt}")
             proc = subprocess.run(
                 cmd,
                 text=True,
@@ -459,7 +466,12 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _grade_output(cli_name: str, case: dict[str, str], output: str) -> dict[str, Any]:
+def _grade_output(
+    cli_name: str,
+    case: dict[str, str],
+    output: str,
+    model: str = "",
+) -> dict[str, Any]:
     """Grade a candidate output against an eval case using the configured local CLI."""
     judge_prompt = (
         "You are a strict evaluation judge. Grade the ACTUAL_OUTPUT against EXPECTED and RUBRIC.\n"
@@ -470,7 +482,7 @@ def _grade_output(cli_name: str, case: dict[str, str], output: str) -> dict[str,
         f"RUBRIC:\n{case.get('rubric', '')}\n\n"
         f"ACTUAL_OUTPUT:\n{output}\n"
     )
-    raw, _ = _run_cli_prompt(cli_name, judge_prompt, timeout=120)
+    raw, _ = _run_cli_prompt(cli_name, judge_prompt, timeout=120, model=model)
     parsed = _extract_json_object(raw)
     if parsed is None:
         return {"score": 0, "pass": False, "reason": f"채점 JSON 파싱 실패: {raw[:80]}"}
@@ -514,11 +526,13 @@ def _render_cli_report(
     details: list[dict[str, Any]],
     verdict: str,
     promotion: str = "",
+    model: str = "",
 ) -> str:
     lines = [
         f"# skill-walker Arena Report: `{asset_name}` ({split})",
         "",
         f"- Engine: `cli` (`{cli_name}`)",
+        f"- Model: `{model or 'default'}`",
         f"- Date: {dt.datetime.now().isoformat(timespec='seconds')}",
         f"- Sleep-Test Verdict: **{verdict}**",
     ]
@@ -557,12 +571,13 @@ def _run_arena_cli(
     args: argparse.Namespace,
     meta: dict[str, Any],
     cli_name: str,
+    model: str,
     eval_path: Path,
     cases: list[dict[str, str]],
     candidate_specs: list[tuple[str, str, str, str]],
 ) -> int:
     print(
-        f"Arena: {args.name} (kind={meta.get('kind', 'unknown')}, split={args.split}, engine=cli, cli={cli_name})"
+        f"Arena: {args.name} (kind={meta.get('kind', 'unknown')}, split={args.split}, engine=cli, cli={cli_name}, model={model or 'default'})"
     )
     print(f"Eval file : {eval_path} ({len(cases)} case(s))")
     print("Candidates:")
@@ -573,7 +588,7 @@ def _run_arena_cli(
 
     if args.dry_run:
         print(
-            f"\n[dry-run] Would execute {len(candidate_specs) * len(cases)} generation(s) + {len(candidate_specs) * len(cases)} judge call(s) via '{cli_name}'."
+            f"\n[dry-run] Would execute {len(candidate_specs) * len(cases)} generation(s) + {len(candidate_specs) * len(cases)} judge call(s) via '{cli_name}' (model={model or 'default'})."
         )
         return 0
 
@@ -590,9 +605,9 @@ def _run_arena_cli(
             full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
             print(f"  Running {cid} × {case_id}...", flush=True)
             output, latency = _run_cli_prompt(
-                cli_name, full_prompt, timeout=120, isolated=(cid == "bare")
+                cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model
             )
-            grade = _grade_output(cli_name, case, output)
+            grade = _grade_output(cli_name, case, output, model=model)
             print(
                 f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s] {grade['reason']}",
                 flush=True,
@@ -641,23 +656,36 @@ def _run_arena_cli(
     challengers = [s for s in summaries if s["id"].startswith("challenger_")]
     if challengers:
         champ_prompt_chars = by_id["champion"]["prompt_chars"]
+        champ_latency = by_id["champion"]["avg_latency"]
         best = max(challengers, key=lambda s: (s["avg_score"], -s["prompt_chars"], -s["avg_chars"]))
         if champ_prompt_chars > 0:
             size_reduction_pct = (1.0 - best["prompt_chars"] / champ_prompt_chars) * 100.0
             size_note = f"rule {best['prompt_chars']} vs {champ_prompt_chars} chars, {-size_reduction_pct:+.0f}%"
         else:
             size_note = f"rule {best['prompt_chars']} vs {champ_prompt_chars} chars"
-        if best["avg_score"] > champ_score or (
+        if champ_latency > 0:
+            latency_pct = ((best["avg_latency"] - champ_latency) / champ_latency) * 100.0
+            latency_note = f"latency {best['avg_latency']:.1f}s vs {champ_latency:.1f}s, {latency_pct:+.0f}%"
+        else:
+            latency_note = f"latency {best['avg_latency']:.1f}s vs {champ_latency:.1f}s"
+
+        qualified = best["avg_score"] > champ_score or (
             best["avg_score"] >= champ_score - 2
             and champ_prompt_chars > 0
             and best["prompt_chars"] < champ_prompt_chars * 0.70
-        ):
+        )
+        if qualified and champ_latency > 0 and best["avg_latency"] > champ_latency * 1.35:
             promotion = (
-                f"PROMOTE {best['id']} (score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note})"
+                f"REVIEW {best['id']} (latency regression {latency_pct:+.0f}%: "
+                f"score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note}, {latency_note})"
+            )
+        elif qualified:
+            promotion = (
+                f"PROMOTE {best['id']} (score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note}, {latency_note})"
             )
         else:
             promotion = (
-                f"KEEP champion (best challenger {best['id']}: score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note})"
+                f"KEEP champion (best challenger {best['id']}: score {best['avg_score']:.1f} vs {champ_score:.1f}, {size_note}, {latency_note})"
             )
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -669,6 +697,7 @@ def _run_arena_cli(
         "split": args.split,
         "engine": "cli",
         "cli": cli_name,
+        "model": model or "default",
         "verdict": verdict,
         "promotion": promotion,
         "summaries": summaries,
@@ -677,7 +706,14 @@ def _run_arena_cli(
     result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     report_path.write_text(
         _render_cli_report(
-            args.name, args.split, cli_name, summaries, details, verdict, promotion=promotion
+            args.name,
+            args.split,
+            cli_name,
+            summaries,
+            details,
+            verdict,
+            promotion=promotion,
+            model=model,
         ),
         encoding="utf-8",
     )
@@ -734,6 +770,7 @@ def cmd_arena(args: argparse.Namespace) -> int:
 
     engine = args.engine or str(cfg.get("default_engine", "cli"))
     cli_name = args.cli or str(cfg.get("default_cli", "claude"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     provider = args.provider or str(cfg.get("default_provider", "openai:gpt-4.1"))
     bare_model = str(cfg.get("bare_model", provider))
     champion_text = champion_path.read_text(encoding="utf-8")
@@ -749,7 +786,7 @@ def cmd_arena(args: argparse.Namespace) -> int:
             candidate_specs.append((cand_file.stem, str(cand_file), "Evolved candidate", cand_text))
 
     if engine == "cli":
-        return _run_arena_cli(args, meta, cli_name, eval_path, cases, candidate_specs)
+        return _run_arena_cli(args, meta, cli_name, model, eval_path, cases, candidate_specs)
 
     prompts: list[dict[str, str]] = []
     for cid, path, _desc, text in candidate_specs:
@@ -843,13 +880,14 @@ def _file_sha256(path: Path | None) -> str:
 def cmd_radar(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     queries = parse_eval_cases_yaml(RADAR_QUERIES_PATH)
     inbox_lines = _read_inbox_lines()
     latest_path, latest_text = _latest_radar_pattern()
     target_path = RADAR_PATTERNS_DIR / f"{dt.date.today().isoformat()}.md"
     topic = getattr(args, "topic", "").strip()
 
-    print(f"Radar (agent-native): home={HOME_DIR} -> {target_path} (cli={cli_name})")
+    print(f"Radar (agent-native): home={HOME_DIR} -> {target_path} (cli={cli_name}, model={model or 'default'})")
     print(f"  base    : {latest_path.name if latest_path else 'none'}")
     if topic:
         print(f"  topic   : {topic}")
@@ -886,7 +924,9 @@ def cmd_radar(args: argparse.Namespace) -> int:
         f"## 사용자 인박스 (radar/inbox.md)\n{inbox_block}\n"
     )
     print(f"  Researching & synthesizing via {cli_name}...", flush=True)
-    synthesized, elapsed = _run_cli_prompt(cli_name, synth_prompt, timeout=240, isolated=False)
+    synthesized, elapsed = _run_cli_prompt(
+        cli_name, synth_prompt, timeout=240, isolated=False, model=model
+    )
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
     target_path.write_text(synthesized + "\n", encoding="utf-8")
 
@@ -917,6 +957,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     meta = parse_simple_mapping_yaml(meta_path)
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "codex"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     champion_path = _resolve_champion_path(asset_dir, meta)
     if champion_path is None:
         print(f"Error: champion file not found for '{args.name}'", file=sys.stderr)
@@ -970,7 +1011,9 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             f"## Champion ({champion_path.name})\n{champion_text}\n"
         )
         print("  Generating challenger_a.md (Track A: incremental compression)...", flush=True)
-        out_a, elapsed_a = _run_cli_prompt(cli_name, prompt_a, timeout=180, isolated=True)
+        out_a, elapsed_a = _run_cli_prompt(
+            cli_name, prompt_a, timeout=180, isolated=True, model=model
+        )
         path_a = candidates_dir / "challenger_a.md"
         path_a.write_text(out_a + "\n", encoding="utf-8")
         print(f"    -> saved {path_a} ({len(out_a)} chars, {elapsed_a:.1f}s)", flush=True)
@@ -991,7 +1034,9 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             f"## Radar Patterns\n{radar_text}\n"
         )
         print("  Generating challenger_b.md (Track B: clean-slate paradigm shift)...", flush=True)
-        out_b, elapsed_b = _run_cli_prompt(cli_name, prompt_b, timeout=180, isolated=True)
+        out_b, elapsed_b = _run_cli_prompt(
+            cli_name, prompt_b, timeout=180, isolated=True, model=model
+        )
         path_b = candidates_dir / "challenger_b.md"
         path_b.write_text(out_b + "\n", encoding="utf-8")
         print(f"    -> saved {path_b} ({len(out_b)} chars, {elapsed_b:.1f}s)", flush=True)
@@ -1003,6 +1048,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             split="holdout",
             engine="cli",
             cli=cli_name,
+            model=model,
             provider="",
             dry_run=False,
         )
@@ -1183,6 +1229,7 @@ def _compute_dirty_reasons(
 def cmd_walk(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)
     assets = iter_assets()
     if not assets:
@@ -1228,7 +1275,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
 
     if not args.skip_radar:
         print("\n=== Step 1: Radar ===", flush=True)
-        cmd_radar(argparse.Namespace(cli=cli_name, dry_run=False))
+        cmd_radar(argparse.Namespace(cli=cli_name, model=model, topic="", dry_run=False))
 
     briefing_rows: list[dict[str, str]] = []
     now_iso = dt.datetime.now().isoformat(timespec="seconds")
@@ -1242,6 +1289,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
                     name=name,
                     tracks=args.tracks,
                     cli=cli_name,
+                    model=model,
                     run_arena=False,
                     dry_run=False,
                 )
@@ -1252,6 +1300,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
                 split="holdout",
                 engine="cli",
                 cli=cli_name,
+                model=model,
                 provider="",
                 dry_run=False,
             )
@@ -1417,12 +1466,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("--split", choices=VALID_SPLITS, default="holdout")
     p_arena.add_argument("--engine", choices=VALID_ENGINES, default="", help="Override default_engine (cli or promptfoo)")
     p_arena.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli (claude, codex, or antigravity)")
+    p_arena.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
     p_arena.add_argument("--provider", default="", help="Override default_provider from walker.yaml")
     p_arena.add_argument("--dry-run", action="store_true", help="Preview without executing")
     p_arena.set_defaults(func=cmd_arena)
 
     p_radar = sub.add_parser("radar", help="Research latest AI methodologies via agent and update pattern cards")
     p_radar.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
+    p_radar.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
     p_radar.add_argument("--topic", default="", help="Optional extra research topic for this run")
     p_radar.add_argument("--dry-run", action="store_true", help="Show research plan without running CLI")
     p_radar.set_defaults(func=cmd_radar)
@@ -1431,6 +1482,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_evolve.add_argument("name", help="Registered asset name")
     p_evolve.add_argument("--tracks", default="a,b", help="Comma-separated tracks: a, b, or a,b")
     p_evolve.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
+    p_evolve.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
     p_evolve.add_argument("--run-arena", action="store_true", help="Run holdout Arena right after generation")
     p_evolve.add_argument("--dry-run", action="store_true", help="Print plan without generating")
     p_evolve.set_defaults(func=cmd_evolve)
@@ -1448,6 +1500,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_walk.add_argument("--arena-only", action="store_true", help="Skip evolve and run holdout Arena only")
     p_walk.add_argument("--tracks", default="a,b", help="Comma-separated evolve tracks: a, b, or a,b")
     p_walk.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
+    p_walk.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
     p_walk.add_argument("--stale-days", type=int, default=0, help="Override stale_days from walker.yaml")
     p_walk.add_argument("--dry-run", action="store_true", help="Show dirty-check plan without executing")
     p_walk.set_defaults(func=cmd_walk)
