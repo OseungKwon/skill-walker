@@ -26,8 +26,7 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
 [도구 레포: skill-walker]
 ├── walker.example.yaml             # 전역 설정 예제
 ├── radar/
-│   ├── sources.example.yaml        # GitHub Releases / RSS 피드 예제
-│   ├── queries.example.yaml        # 자율 웹 검색 쿼리 예제
+│   ├── queries.example.yaml        # 에이전트 자율 리서치 주제 예제
 │   └── patterns/
 │       └── 2026-12-baseline.md     # 기준 패턴 카드
 ├── assets/
@@ -40,10 +39,9 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
 ├── walker.yaml                     # 내 CLI/모델/예산 설정
 ├── assets/                         # 내 스킬·하네스·룰 메타와 dev/holdout evals
 ├── radar/
-│   ├── sources.yaml                # 구독 중인 구조화 피드
-│   ├── queries.yaml                # 자율 웹 검색 쿼리
+│   ├── queries.yaml                # 에이전트 자율 리서치 주제
 │   ├── inbox.md                    # 수동으로 던져두는 URL/메모 인박스
-│   ├── state.json                  # 마지막 릴리즈 수집 상태 (증분 비교용)
+│   ├── state.json                  # 마지막 리서치 기록
 │   └── patterns/                   # 누적 패턴 카드
 ├── state.json                      # Dirty Check용 해시/최근 순회 기록
 ├── reports/                        # Arena 및 walk 브리핑 리포트
@@ -73,9 +71,10 @@ python3 scripts/walker.py capture commit-message \
   --expected "docs가 아니라 chore 타입을 사용하고 마침표 없는 한국어 제목 생성" \
   --reason "타입 규칙 누락 방지"
 
-# 외부 최신 방법론 수집 및 패턴 카드 갱신 (드라이런)
+# 에이전트 기반 자율 리서치 및 패턴 카드 갱신
 python3 scripts/walker.py radar --dry-run
 python3 scripts/walker.py radar --cli antigravity
+python3 scripts/walker.py radar --cli antigravity --topic "agent harness simplification"
 
 # Track A(점진 개선) + Track B(패러다임 전환) 후보 생성 (holdout.yaml 비공개)
 python3 scripts/walker.py evolve writing --cli antigravity --dry-run

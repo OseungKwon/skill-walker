@@ -7,7 +7,6 @@ import argparse
 import datetime as dt
 import difflib
 import hashlib
-from html.parser import HTMLParser
 import json
 import os
 import re
@@ -16,9 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +23,6 @@ HOME_DIR = ROOT_DIR
 ASSETS_DIR = HOME_DIR / "assets"
 TEMPLATE_DIR = ROOT_DIR / "assets" / "_template"
 RADAR_DIR = HOME_DIR / "radar"
-RADAR_SOURCES_PATH = RADAR_DIR / "sources.yaml"
 RADAR_QUERIES_PATH = RADAR_DIR / "queries.yaml"
 RADAR_INBOX_PATH = RADAR_DIR / "inbox.md"
 RADAR_STATE_PATH = RADAR_DIR / "state.json"
@@ -52,7 +47,7 @@ def resolve_home_dir(cli_home: str = "") -> Path:
 
 def _configure_home(home_dir: Path) -> None:
     global HOME_DIR, ASSETS_DIR, TEMPLATE_DIR, RADAR_DIR
-    global RADAR_SOURCES_PATH, RADAR_QUERIES_PATH, RADAR_INBOX_PATH
+    global RADAR_QUERIES_PATH, RADAR_INBOX_PATH
     global RADAR_STATE_PATH, RADAR_PATTERNS_DIR, REPORTS_DIR, BACKUPS_DIR
     global CONFIG_PATH, WALK_STATE_PATH
 
@@ -64,11 +59,6 @@ def _configure_home(home_dir: Path) -> None:
         else ROOT_DIR / "assets" / "_template"
     )
     RADAR_DIR = HOME_DIR / "radar"
-    RADAR_SOURCES_PATH = (
-        RADAR_DIR / "sources.yaml"
-        if (RADAR_DIR / "sources.yaml").is_file()
-        else ROOT_DIR / "radar" / "sources.example.yaml"
-    )
     RADAR_QUERIES_PATH = (
         RADAR_DIR / "queries.yaml"
         if (RADAR_DIR / "queries.yaml").is_file()
@@ -488,113 +478,6 @@ def _grade_output(cli_name: str, case: dict[str, str], output: str) -> dict[str,
     return {"score": score, "pass": passed, "reason": reason}
 
 
-class _HTMLTextExtractor(HTMLParser):
-    """Minimal HTML-to-text extractor stripping script/style tags."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._skip_depth = 0
-        self.chunks: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style", "noscript"):
-            self._skip_depth += 1
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript") and self._skip_depth > 0:
-            self._skip_depth -= 1
-
-    def handle_data(self, data: str) -> None:
-        if self._skip_depth == 0:
-            cleaned = data.strip()
-            if cleaned:
-                self.chunks.append(cleaned)
-
-
-def _fetch_url_text(url: str, max_chars: int = 3500, timeout: int = 10) -> str:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "skill-walker-radar/0.1"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(200_000).decode("utf-8", errors="ignore")
-    extractor = _HTMLTextExtractor()
-    extractor.feed(raw)
-    text = re.sub(r"\s+", " ", " ".join(extractor.chunks)).strip()
-    return text[:max_chars]
-
-
-def _load_json_state(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _save_json_state(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-
-def _file_sha256(path: Path | None) -> str:
-    if path is None or not path.is_file():
-        return ""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _fetch_github_release(repo: str, timeout: int = 10) -> dict[str, str]:
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "skill-walker-radar/0.2",
-            "Accept": "application/vnd.github+json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
-    return {
-        "tag": str(data.get("tag_name", "")),
-        "name": str(data.get("name", "")),
-        "published_at": str(data.get("published_at", "")),
-        "url": str(data.get("html_url", "")),
-        "body": str(data.get("body", ""))[:1500],
-    }
-
-
-def _fetch_rss_items(url: str, limit: int = 5, timeout: int = 10) -> list[dict[str, str]]:
-    req = urllib.request.Request(url, headers={"User-Agent": "skill-walker-radar/0.2"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        xml_bytes = resp.read(300_000)
-    root = ET.fromstring(xml_bytes)
-    items: list[dict[str, str]] = []
-
-    def _local_tag(elem: ET.Element) -> str:
-        return elem.tag.split("}", 1)[-1]
-
-    for elem in root.iter():
-        tag = _local_tag(elem)
-        if tag not in ("item", "entry"):
-            continue
-        title = link = pub = ""
-        for child in elem:
-            ctag = _local_tag(child)
-            if ctag == "title" and not title:
-                title = (child.text or "").strip()
-            elif ctag == "link" and not link:
-                link = (child.attrib.get("href") or child.text or "").strip()
-            elif ctag in ("pubDate", "published", "updated") and not pub:
-                pub = (child.text or "").strip()
-        if title:
-            items.append({"title": title, "link": link, "date": pub})
-        if len(items) >= limit:
-            break
-    return items
-
-
 def _read_inbox_lines() -> list[str]:
     if not RADAR_INBOX_PATH.is_file():
         return []
@@ -930,107 +813,76 @@ def cmd_arena(args: argparse.Namespace) -> int:
     return proc.returncode
 
 
+def _load_json_state(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_json_state(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _file_sha256(path: Path | None) -> str:
+    if path is None or not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def cmd_radar(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
-    sources = parse_eval_cases_yaml(RADAR_SOURCES_PATH)
     queries = parse_eval_cases_yaml(RADAR_QUERIES_PATH)
     inbox_lines = _read_inbox_lines()
+    latest_path, latest_text = _latest_radar_pattern()
     target_path = RADAR_PATTERNS_DIR / f"{dt.date.today().isoformat()}.md"
+    topic = getattr(args, "topic", "").strip()
 
-    print(f"Radar: home={HOME_DIR} -> {target_path} (cli={cli_name})")
-    print(f"  sources : {len(sources)} ({RADAR_SOURCES_PATH})")
-    if sources:
-        _print_table(
-            ["ID", "KIND", "CADENCE", "TARGET"],
-            [
-                [
-                    s.get("id", "-"),
-                    s.get("kind", "-"),
-                    s.get("cadence", "-"),
-                    s.get("repo") or s.get("url") or "-",
-                ]
-                for s in sources
-            ],
-        )
+    print(f"Radar (agent-native): home={HOME_DIR} -> {target_path} (cli={cli_name})")
+    print(f"  base    : {latest_path.name if latest_path else 'none'}")
+    if topic:
+        print(f"  topic   : {topic}")
     print(f"  queries : {len(queries)} ({RADAR_QUERIES_PATH})")
     for q in queries:
         print(f"    - [{q.get('id', '-')}] {q.get('query', '')}")
     print(f"  inbox   : {len(inbox_lines)} note(s) ({RADAR_INBOX_PATH})")
 
     if args.dry_run:
-        print("\n[dry-run] Radar plan validated. No network fetches performed.")
+        print("\n[dry-run] Agent research plan validated. No CLI call performed.")
         return 0
 
-    radar_state = _load_json_state(RADAR_STATE_PATH)
-    seen_releases: dict[str, str] = dict(radar_state.get("seen_releases", {}))
-    digests: list[str] = []
-
-    for src in sources:
-        sid = src.get("id", "source")
-        kind = src.get("kind", "rss")
-        print(f"  Fetching {sid} ({kind})...", flush=True)
-        try:
-            if kind == "github_release":
-                repo = src.get("repo", "")
-                if not repo:
-                    continue
-                rel = _fetch_github_release(repo, timeout=10)
-                is_new = seen_releases.get(repo) != rel["tag"]
-                status = "NEW" if is_new else "UNCHANGED"
-                seen_releases[repo] = rel["tag"]
-                digests.append(
-                    f"### GitHub Release [{status}]: {repo} {rel['tag']} ({rel['published_at']})\n"
-                    f"URL: {rel['url']}\nTitle: {rel['name']}\n{rel['body']}"
-                )
-            elif kind == "rss":
-                url = src.get("url", "")
-                if not url:
-                    continue
-                items = _fetch_rss_items(url, limit=5, timeout=10)
-                bullet_lines = [
-                    f"- [{it['date']}] {it['title']} ({it['link']})" for it in items
-                ]
-                digests.append(f"### RSS: {sid} ({url})\n" + "\n".join(bullet_lines))
-            else:
-                url = src.get("url", "")
-                if not url:
-                    continue
-                text = _fetch_url_text(url, max_chars=2500, timeout=10)
-                digests.append(f"### Page: {sid} ({url})\n{text}")
-        except (urllib.error.URLError, TimeoutError, ValueError, ET.ParseError, json.JSONDecodeError) as exc:
-            print(f"    ! skipped ({exc})", flush=True)
-            digests.append(f"### Source: {sid}\n[FETCH FAILED: {exc}]")
-
     inbox_block = "\n".join(f"- {line}" for line in inbox_lines) if inbox_lines else "(empty)"
-    query_block = (
-        "\n".join(f"- {q.get('query', '')}" for q in queries if q.get("query"))
-        if queries
-        else "(none)"
-    )
+    query_lines = [q.get("query", "") for q in queries if q.get("query")]
+    if topic:
+        query_lines.insert(0, topic)
+    query_block = "\n".join(f"- {q}" for q in query_lines) if query_lines else "(none)"
 
-    latest_path, latest_text = _latest_radar_pattern()
     synth_prompt = (
-        "너는 AI 스킬·하네스 아키텍처 자율 수집기(skill-walker Radar)다.\n"
-        "1. 가능하면 웹 검색 도구로 아래 탐색 쿼리의 최신 변화(프롬프트·하네스·스킬 평가·신규 모델)를 확인한다.\n"
-        "2. 아래 구조화 피드(GitHub Releases / RSS)와 인박스 메모, 기존 패턴 카드를 함께 종합한다.\n"
-        "3. 오늘 날짜 기준의 실행 가능한 패턴 카드(P-01, P-02, ...)를 한국어 마크다운으로 갱신한다.\n"
+        f"오늘은 {dt.date.today().isoformat()}이다. 너는 skill-walker의 에이전트 리서처(Radar)다.\n"
+        "아래 기존 패턴 카드를 기준으로, 웹 검색을 활용해 최근에 새로 나왔거나 달라진 AI 모델·에이전트 하네스·스킬 설계 방법론만 찾아 패턴 카드를 갱신해라.\n"
         "규칙:\n"
-        "- 확인되지 않은 수치·사실은 절대 지어내지 않는다.\n"
-        "- 각 카드에 `status: active | superseded`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 액션`을 적는다.\n"
-        "- 결과 마크다운 본문만 출력한다.\n\n"
+        "- 기존 패턴 카드에 이미 있는 일반론은 길게 반복하지 말고, 새로 추가되거나 기존 카드를 대체(superseded)해야 할 인사이트 위주로 정리한다.\n"
+        "- 확인되지 않은 수치·사실·날짜는 절대 지어내지 않고, 찾은 출처 URL을 함께 적는다.\n"
+        "- 각 카드(P-01, P-02, ...)마다 `status: active | superseded`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 액션`을 간결하게 적는다.\n"
+        "- 설명 문구 없이 바로 파일에 저장할 수 있는 한국어 마크다운 본문만 출력한다.\n\n"
         f"## 기존 패턴 카드 ({latest_path.name if latest_path else 'none'})\n{latest_text}\n\n"
-        f"## 자율 웹 검색 쿼리\n{query_block}\n\n"
-        f"## 사용자 인박스 (radar/inbox.md)\n{inbox_block}\n\n"
-        "## 구조화 피드 수집 결과\n" + "\n\n".join(digests)
+        f"## 탐색 주제\n{query_block}\n\n"
+        f"## 사용자 인박스 (radar/inbox.md)\n{inbox_block}\n"
     )
-    print(f"  Synthesizing pattern cards via {cli_name}...", flush=True)
+    print(f"  Researching & synthesizing via {cli_name}...", flush=True)
     synthesized, elapsed = _run_cli_prompt(cli_name, synth_prompt, timeout=240, isolated=False)
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
     target_path.write_text(synthesized + "\n", encoding="utf-8")
-    radar_state["seen_releases"] = seen_releases
+
+    radar_state = _load_json_state(RADAR_STATE_PATH)
     radar_state["last_radar_at"] = dt.datetime.now().isoformat(timespec="seconds")
     radar_state["last_pattern_file"] = target_path.name
+    radar_state["cli"] = cli_name
     _save_json_state(RADAR_STATE_PATH, radar_state)
     print(f"Saved radar pattern cards to {target_path} [{elapsed:.1f}s]")
     return 0
@@ -1484,9 +1336,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("--dry-run", action="store_true", help="Preview without executing")
     p_arena.set_defaults(func=cmd_arena)
 
-    p_radar = sub.add_parser("radar", help="Fetch external sources and update radar pattern cards")
+    p_radar = sub.add_parser("radar", help="Research latest AI methodologies via agent and update pattern cards")
     p_radar.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
-    p_radar.add_argument("--dry-run", action="store_true", help="List sources without fetching")
+    p_radar.add_argument("--topic", default="", help="Optional extra research topic for this run")
+    p_radar.add_argument("--dry-run", action="store_true", help="Show research plan without running CLI")
     p_radar.set_defaults(func=cmd_radar)
 
     p_evolve = sub.add_parser("evolve", help="Generate Track A/B challenger candidates (holdout excluded)")
