@@ -1,0 +1,13 @@
+# Example autonomous web-search queries (copy to ~/.skill-walker/radar/queries.yaml)
+
+- id: harness-evolution
+  query: "AI agent harness optimization self-improving skills 2026"
+  cadence: weekly
+
+- id: prompt-compression
+  query: "LLM prompt engineering minimal scaffolding newer models 2026"
+  cadence: weekly
+
+- id: skill-eval-gates
+  query: "agent skill evaluation holdout overfitting benchmark 2026"
+  cadence: monthly
