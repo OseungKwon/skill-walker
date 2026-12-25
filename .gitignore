@@ -6,4 +6,5 @@ node_modules/
 .env
 .DS_Store
 reports/*.json
+reports/*.promptfoo.json
 reports/*.html

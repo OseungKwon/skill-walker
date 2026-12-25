@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import re
 import shutil
 import subprocess
@@ -268,6 +269,23 @@ def cmd_capture(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_champion_path(asset_dir: Path, meta: dict[str, Any]) -> Path | None:
+    """Resolve the live champion file from source_path (supports ~) or fallback to entry_file."""
+    src = str(meta.get("source_path", "")).strip()
+    if src:
+        candidate = Path(src).expanduser()
+        if not candidate.is_absolute():
+            candidate = ROOT_DIR / candidate
+        if candidate.is_file():
+            return candidate.resolve()
+
+    entry_file = str(meta.get("entry_file", "SKILL.md")).strip()
+    fallback = asset_dir / entry_file
+    if fallback.is_file():
+        return fallback.resolve()
+    return None
+
+
 def cmd_arena(args: argparse.Namespace) -> int:
     asset_dir = ASSETS_DIR / args.name
     if not asset_dir.is_dir():
@@ -287,37 +305,93 @@ def cmd_arena(args: argparse.Namespace) -> int:
         print(f"Error: no eval cases found in {eval_path}", file=sys.stderr)
         return 1
 
-    entry_file = str(meta.get("entry_file", "SKILL.md"))
-    champion_path = asset_dir / entry_file
-    if not champion_path.exists():
-        print(f"Error: champion entry file missing: {champion_path}", file=sys.stderr)
+    champion_path = _resolve_champion_path(asset_dir, meta)
+    if champion_path is None:
+        print(
+            f"Error: champion file not found (source_path={meta.get('source_path', '')}, entry_file={meta.get('entry_file', 'SKILL.md')})",
+            file=sys.stderr,
+        )
         return 1
 
+    provider = args.provider or str(cfg.get("default_provider", "openai:gpt-4.1"))
+    bare_model = str(cfg.get("bare_model", provider))
+    champion_text = champion_path.read_text(encoding="utf-8")
+
+    prompts: list[dict[str, str]] = [
+        {
+            "id": "champion",
+            "label": f"Champion ({champion_path.name})",
+            "raw": f"{champion_text}\n\n---\nUser request:\n{{{{input}}}}",
+        },
+        {
+            "id": "bare",
+            "label": f"Bare ({bare_model})",
+            "raw": "{{input}}",
+        },
+    ]
     candidates: list[tuple[str, str, str]] = [
         ("champion", str(champion_path), "Current implementation"),
-        ("bare", "<none>", f"Sleep-test baseline ({cfg.get('bare_model', 'default')})"),
+        ("bare", "<none>", f"Sleep-test baseline ({bare_model})"),
     ]
     candidates_dir = asset_dir / "candidates"
     if candidates_dir.is_dir():
         for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
+            cand_text = cand_file.read_text(encoding="utf-8")
+            prompts.append(
+                {
+                    "id": cand_file.stem,
+                    "label": f"Challenger ({cand_file.stem})",
+                    "raw": f"{cand_text}\n\n---\nUser request:\n{{{{input}}}}",
+                }
+            )
             candidates.append((cand_file.stem, str(cand_file), "Evolved candidate"))
 
-    promptfoo_cfg = asset_dir / "promptfoo.yaml"
-    if not promptfoo_cfg.exists():
-        promptfoo_cfg = TEMPLATE_DIR / "promptfoo.yaml"
+    tests: list[dict[str, Any]] = []
+    for case in cases:
+        tests.append(
+            {
+                "description": case.get("id", "case"),
+                "vars": {"input": case.get("input", "")},
+                "assert": [
+                    {
+                        "type": "llm-rubric",
+                        "value": (
+                            f"Expected: {case.get('expected', '')}\n"
+                            f"Rubric: {case.get('rubric', '')}"
+                        ),
+                    }
+                ],
+            }
+        )
 
-    cmd = ["npx", "--yes", "promptfoo@latest", "eval", "-c", str(promptfoo_cfg)]
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    generated_cfg_path = REPORTS_DIR / f"{args.name}-{args.split}.promptfoo.json"
+    result_path = REPORTS_DIR / f"{args.name}-{args.split}-result.json"
+    promptfoo_config = {
+        "description": f"skill-walker arena: {args.name} ({args.split})",
+        "providers": [provider],
+        "prompts": prompts,
+        "tests": tests,
+        "outputPath": str(result_path),
+    }
+    generated_cfg_path.write_text(
+        json.dumps(promptfoo_config, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    cmd = ["npx", "--yes", "promptfoo@latest", "eval", "-c", str(generated_cfg_path)]
 
     print(f"Arena: {args.name} (kind={meta.get('kind', 'unknown')}, split={args.split})")
     print(f"Eval file : {eval_path} ({len(cases)} case(s))")
-    print(f"Provider  : {cfg.get('default_provider', 'unset')}")
+    print(f"Provider  : {provider}")
+    print(f"Config    : {generated_cfg_path}")
     print("Candidates:")
     rows = [[cid, desc, path] for cid, path, desc in candidates]
     _print_table(["CANDIDATE", "ROLE", "PATH"], rows)
     print(f"\nCommand: {' '.join(cmd)}")
 
     if args.dry_run:
-        print("\n[dry-run] Validation passed. Promptfoo was not executed.")
+        print("\n[dry-run] Promptfoo config generated. Promptfoo was not executed.")
         return 0
 
     proc = subprocess.run(cmd, cwd=ROOT_DIR, check=False)
@@ -356,7 +430,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena = sub.add_parser("arena", help="Run or preview a multi-way Arena eval")
     p_arena.add_argument("name", help="Registered asset name")
     p_arena.add_argument("--split", choices=VALID_SPLITS, default="holdout")
-    p_arena.add_argument("--dry-run", action="store_true", help="Print matrix without executing")
+    p_arena.add_argument("--provider", default="", help="Override default_provider from walker.yaml")
+    p_arena.add_argument("--dry-run", action="store_true", help="Generate config without executing")
     p_arena.set_defaults(func=cmd_arena)
 
     return parser
