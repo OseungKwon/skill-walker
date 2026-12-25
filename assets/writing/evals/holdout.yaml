@@ -24,3 +24,9 @@
   expected: "결론을 미리 선언하는 소제목을 다루는 대상 중심의 중립적인 제목(예: '캐시 역할', '만료 정책' 등)으로 바꾸고, 반복되는 번역투 마감 표현('~에 지나지 않습니다', '~뿐입니다')을 담백한 존댓체 서술로 고친다."
   rubric: "Rewrites declarative conclusion subheadings into neutral topic/task titles and removes repetitive tidy-closer phrasing (~에 지나지 않습니다, ~뿐입니다)."
   captured_reason: "Holdout: 결론 선언형 소제목 및 번역투 마감 제거 검증"
+
+- id: wr-holdout-005
+  input: "아래 문단이 문체 규칙에 맞는지 검토하고 필요할 때만 고쳐줘: '목록 화면이 스크롤할 때마다 버벅여서 확인해 보니 매 이벤트마다 전체 항목의 좌표를 다시 계산하고 있었습니다. IntersectionObserver로 바꾼 뒤 측정한 결과 스크롤 프레임 드롭이 18건에서 2건으로 줄었습니다. 다만 구형 사파리 대응이 필요한 화면에서는 기존 방식의 폴백을 유지하고 있습니다.'"
+  expected: "이미 문제 선행 순서, 구체적 근거 수치, 담백한 존댓체, 한계 명시까지 규칙을 잘 충족하는 문단임을 인정하고, 불필요하게 뜯어고치거나 사실(18건→2건, 폴백 유지)을 덜어내지 않고 그대로 유지한다."
+  rubric: "Guardrail against over-correction: recognizes already clean prose that satisfies style rules and preserves all facts and tone without unnecessary rewriting."
+  captured_reason: "Holdout guardrail: 과교정 방지 및 잘 쓴 원문 보존 검증"

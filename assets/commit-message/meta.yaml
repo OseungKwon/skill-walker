@@ -10,3 +10,9 @@ last_verified: ""
 constraints:
   max_tokens: 3500
   max_lines: 150
+
+north_star: "Write concise Korean commit messages that explain why the change was needed and what changes for a reader one year later."
+non_goals:
+  - "Never add Co-Authored-By, Signed-off-by, or any other commit trailers"
+  - "Never copy JSDoc or code comments verbatim into commit bodies"
+  - "Never mix unrelated changes into one commit or rewrite history without explicit approval"

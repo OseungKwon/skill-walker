@@ -10,3 +10,8 @@ last_verified: ""
 constraints:
   max_tokens: 2000
   max_lines: 200
+
+# Immutable intent guardrails — never relaxed by evolve agents
+north_star: "Replace with the single core purpose this asset exists to serve"
+non_goals:
+  - "Replace with an unwanted over-optimization failure mode"

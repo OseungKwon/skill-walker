@@ -10,3 +10,9 @@ last_verified: "2026-12-26"
 constraints:
   max_tokens: 2000
   max_lines: 120
+
+north_star: "Keep personal skills, rules, and harnesses sharp against model evolution without overfitting or drifting from user intent."
+non_goals:
+  - "Never read or modify evals/holdout.yaml during evolution or optimization"
+  - "Never auto-merge or overwrite champion files without human review"
+  - "Never bloat prompts with patch-note exceptions instead of pruning obsolete scaffolding"

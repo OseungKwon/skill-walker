@@ -10,3 +10,9 @@ last_verified: ""
 constraints:
   max_tokens: 8000
   max_lines: 500
+
+north_star: "Preserve authentic developer voice and concrete technical reasoning while removing AI clichés, filler, and fabricated facts."
+non_goals:
+  - "Never strip necessary cause-and-effect details into telegraphic fragments just to be shorter"
+  - "Never fabricate unverified numbers, benchmarks, or personal experiences"
+  - "Never over-edit already clear, concrete, and polite technical prose"
