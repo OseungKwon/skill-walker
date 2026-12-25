@@ -25,7 +25,7 @@ CONFIG_PATH = ROOT_DIR / "walker.yaml"
 VALID_KINDS = ("skill", "harness", "rule", "agent")
 VALID_SPLITS = ("dev", "holdout")
 VALID_ENGINES = ("cli", "promptfoo")
-VALID_CLIS = ("claude", "codex", "gemini")
+VALID_CLIS = ("claude", "codex", "antigravity")
 
 
 def _strip_quotes(value: str) -> str:
@@ -344,11 +344,16 @@ def _run_cli_prompt(cli_name: str, prompt: str, timeout: int = 120) -> tuple[str
             if out_path.exists():
                 out_path.unlink()
 
-    if cli_name == "gemini":
-        cmd = ["gemini", "-p", ""]
+    if cli_name == "antigravity":
+        cmd = [
+            "agy",
+            "--disable-slash-commands",
+            "--output-format",
+            "text",
+            f"-p={prompt}",
+        ]
         proc = subprocess.run(
             cmd,
-            input=prompt,
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -357,7 +362,7 @@ def _run_cli_prompt(cli_name: str, prompt: str, timeout: int = 120) -> tuple[str
         elapsed = time.monotonic() - start
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout).strip()
-            raise RuntimeError(f"gemini failed (exit {proc.returncode}): {err}")
+            raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
         return proc.stdout.strip(), elapsed
 
     raise ValueError(f"Unsupported CLI backend: {cli_name}")
@@ -714,7 +719,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("name", help="Registered asset name")
     p_arena.add_argument("--split", choices=VALID_SPLITS, default="holdout")
     p_arena.add_argument("--engine", choices=VALID_ENGINES, default="", help="Override default_engine (cli or promptfoo)")
-    p_arena.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli (claude, codex, or gemini)")
+    p_arena.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli (claude, codex, or antigravity)")
     p_arena.add_argument("--provider", default="", help="Override default_provider from walker.yaml")
     p_arena.add_argument("--dry-run", action="store_true", help="Preview without executing")
     p_arena.set_defaults(func=cmd_arena)
