@@ -1604,6 +1604,26 @@ def cmd_view(args: argparse.Namespace) -> int:
         data["updated_at"] = dt.datetime.fromtimestamp(rf.stat().st_mtime).strftime(
             "%Y-%m-%d %H:%M"
         )
+        if not str(data.get("model", "")).strip():
+            cli_val = str(data.get("cli", "")).strip()
+            if cli_val == "codex":
+                codex_cfg = Path.home() / ".codex" / "config.toml"
+                detected = ""
+                if codex_cfg.is_file():
+                    m = re.search(
+                        r'^\s*model\s*=\s*"([^"]+)"',
+                        codex_cfg.read_text(encoding="utf-8", errors="ignore"),
+                        flags=re.MULTILINE,
+                    )
+                    if m:
+                        detected = m.group(1).strip()
+                data["model"] = detected or "codex (default)"
+            elif cli_val:
+                data["model"] = f"{cli_val} (default)"
+            elif data.get("provider"):
+                data["model"] = str(data.get("provider"))
+            else:
+                data["model"] = "unknown"
         diffs: dict[str, list[str]] = {}
         cand_char_map: dict[str, int] = {"bare": 0}
         if asset_name:

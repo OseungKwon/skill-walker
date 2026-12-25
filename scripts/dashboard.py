@@ -1194,7 +1194,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
           top.appendChild(el("span", null, rep.asset || "unknown"));
           btn.appendChild(top);
           btn.appendChild(el("div", {{ class: "run-item-meta mono" }},
-            (rep.split || "-") + " · " + (rep.cli || rep.engine || "-") + " · " + (rep.updated_at || "")));
+            (rep.split || "-") + " · " + (rep.cli || rep.engine || "-") + (rep.model ? " · " + rep.model : "")));
           btn.addEventListener("click", () => {{
             state.runIndex = idx;
             state.compareCase = "";
@@ -1217,7 +1217,7 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         const scHead = el("div", {{ class: "panel-header" }});
         scHead.appendChild(el("h2", {{ class: "panel-title" }}, "후보별 점수 · 비용 비교표"));
         scHead.appendChild(el("span", {{ class: "panel-hint mono" }},
-          "추정 단가: 입력 $" + pricing.input_per_1m + "/1M · 출력 $" + pricing.output_per_1m + "/1M"));
+          "모델: " + (rep.model || "-") + " · 추정 단가: 입력 $" + pricing.input_per_1m + "/1M · 출력 $" + pricing.output_per_1m + "/1M"));
         scPanel.appendChild(scHead);
 
         const scWrap = el("div", {{ class: "table-wrap" }});
@@ -1530,6 +1530,9 @@ def build_dashboard_html(reports: list[dict[str, Any]], home_dir: Path) -> str:
         const eyebrow = el("div", {{ class: "eyebrow" }});
         eyebrow.appendChild(el("span", {{ class: "badge " + decision.tone }}, decision.badge));
         eyebrow.appendChild(el("span", {{ class: "mono" }}, (rep.asset || "-") + " · " + (rep.split || "-") + " · " + (rep.cli || rep.engine || "-")));
+        if (rep.model) {{
+          eyebrow.appendChild(el("span", {{ class: "badge muted mono" }}, "model: " + rep.model));
+        }}
         hLeft.appendChild(eyebrow);
         hLeft.appendChild(el("h1", {{ class: "decision-title" }}, decision.headline));
         hLeft.appendChild(el("p", {{ class: "decision-sub" }}, decision.sub));
