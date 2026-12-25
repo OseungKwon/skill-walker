@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import difflib
 from html.parser import HTMLParser
 import json
 import re
@@ -24,6 +25,7 @@ TEMPLATE_DIR = ASSETS_DIR / "_template"
 RADAR_SOURCES_PATH = ROOT_DIR / "radar" / "sources.yaml"
 RADAR_PATTERNS_DIR = ROOT_DIR / "radar" / "patterns"
 REPORTS_DIR = ROOT_DIR / "reports"
+BACKUPS_DIR = ROOT_DIR / "backups"
 CONFIG_PATH = ROOT_DIR / "walker.yaml"
 
 VALID_KINDS = ("skill", "harness", "rule", "agent")
@@ -878,9 +880,15 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     dev_text = dev_path.read_text(encoding="utf-8")
     latest_radar_path, radar_text = _latest_radar_pattern()
     candidates_dir = asset_dir / "candidates"
+    north_star_status = (
+        "set"
+        if str(meta.get("north_star", "")).strip()
+        else "MISSING (add north_star to meta.yaml to prevent intent drift)"
+    )
 
     print(f"Evolve: {args.name} (kind={meta.get('kind', 'unknown')}, tracks={','.join(tracks)}, cli={cli_name})")
     print(f"  meta.yaml    : {meta_path}")
+    print(f"  north_star   : {north_star_status}")
     print(f"  dev.yaml     : {dev_path}")
     print("  holdout.yaml : EXCLUDED (immutable gate)")
     print(f"  radar        : {latest_radar_path.name if latest_radar_path else 'none'}")
@@ -898,6 +906,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             "너는 skill-walker의 Track A (점진 개선 및 압축) 에이전트다.\n"
             "아래 Champion(현재 구현체), meta.yaml, dev.yaml, 최신 Radar 패턴 카드를 바탕으로 더 정확하고 간결한 개선본을 작성해라.\n"
             "규칙:\n"
+            "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
             "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
             "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
             "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
@@ -919,6 +928,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             "너는 skill-walker의 Track B (제로베이스 패러다임 전환) 에이전트다.\n"
             "기존 구현체(Champion)는 의도적으로 숨겼다. 오직 meta.yaml, dev.yaml, 최신 Radar 패턴 카드만 보고 완전히 새로운 최소·고효율 구현체를 설계해라.\n"
             "규칙:\n"
+            "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
             "- 장황한 매뉴얼 대신 핵심 규칙·체크리스트·결정 기준 위주로 훨씬 짧고 강력하게 설계한다.\n"
             "- 코드/스크립트로 분리하는 것이 유리한 영역이면 그 구조를 명시한다.\n"
             "- 사실을 지어내지 말고 dev.yaml 요구사항을 모두 충족하도록 설계한다.\n"
@@ -944,6 +954,128 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             dry_run=False,
         )
         return cmd_arena(arena_args)
+    return 0
+
+
+def _find_latest_holdout_report(asset_name: str) -> Path | None:
+    if not REPORTS_DIR.exists():
+        return None
+    matches = sorted(
+        REPORTS_DIR.glob(f"{asset_name}-holdout-*-result.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return matches[0] if matches else None
+
+
+def _update_last_verified(meta_path: Path, iso_date: str) -> None:
+    text = meta_path.read_text(encoding="utf-8")
+    if re.search(r"^last_verified:.*$", text, flags=re.MULTILINE):
+        updated = re.sub(
+            r"^last_verified:.*$",
+            f'last_verified: "{iso_date}"',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    else:
+        updated = text.rstrip("\n") + f'\nlast_verified: "{iso_date}"\n'
+    meta_path.write_text(updated, encoding="utf-8")
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    asset_dir = ASSETS_DIR / args.name
+    if not asset_dir.is_dir():
+        print(f"Error: asset '{args.name}' not found under {ASSETS_DIR}", file=sys.stderr)
+        return 1
+
+    meta_path = asset_dir / "meta.yaml"
+    if not meta_path.exists():
+        print(f"Error: missing {meta_path}", file=sys.stderr)
+        return 1
+    meta = parse_simple_mapping_yaml(meta_path)
+
+    champion_path = _resolve_champion_path(asset_dir, meta)
+    if champion_path is None:
+        print(f"Error: champion file not found for '{args.name}'", file=sys.stderr)
+        return 1
+
+    raw_cand = args.candidate.strip()
+    cand_name = raw_cand if raw_cand.endswith(".md") else f"{raw_cand}.md"
+    cand_id = cand_name[:-3]
+    cand_path = asset_dir / "candidates" / cand_name
+    if not cand_path.is_file():
+        print(f"Error: candidate file not found: {cand_path}", file=sys.stderr)
+        return 1
+
+    champion_text = champion_path.read_text(encoding="utf-8")
+    cand_text = cand_path.read_text(encoding="utf-8")
+    champ_chars = len(champion_text)
+    cand_chars = len(cand_text)
+    champ_lines = len(champion_text.splitlines())
+    cand_lines = len(cand_text.splitlines())
+    delta_pct = ((cand_chars - champ_chars) / champ_chars * 100.0) if champ_chars > 0 else 0.0
+
+    print(f"Promote preview: {args.name} <- {cand_id}")
+    print(f"  champion  : {champion_path} ({champ_lines} lines / {champ_chars} chars)")
+    print(
+        f"  candidate : {cand_path} ({cand_lines} lines / {cand_chars} chars, {delta_pct:+.1f}%)"
+    )
+
+    latest_report = _find_latest_holdout_report(args.name)
+    if latest_report is not None:
+        try:
+            rep = json.loads(latest_report.read_text(encoding="utf-8"))
+            by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
+            c_sum = by_id.get("champion")
+            t_sum = by_id.get(cand_id)
+            print(f"  report    : {latest_report.name}")
+            if c_sum and t_sum:
+                print(
+                    f"  scores    : champion {c_sum.get('avg_score', 0):.1f} ({c_sum.get('passed', 0)}/{c_sum.get('total', 0)})"
+                    f" vs {cand_id} {t_sum.get('avg_score', 0):.1f} ({t_sum.get('passed', 0)}/{t_sum.get('total', 0)})"
+                )
+            if rep.get("promotion"):
+                print(f"  verdict   : {rep['promotion']}")
+        except (OSError, json.JSONDecodeError, KeyError, TypeError):
+            print(f"  report    : {latest_report.name} (unable to parse)")
+    else:
+        print("  report    : none (run arena --split holdout first)")
+
+    diff_lines = list(
+        difflib.unified_diff(
+            champion_text.splitlines(keepends=True),
+            cand_text.splitlines(keepends=True),
+            fromfile=str(champion_path),
+            tofile=str(cand_path),
+            n=2,
+        )
+    )
+    print("\n--- Unified Diff ---")
+    max_lines = len(diff_lines) if args.full_diff else 80
+    for line in diff_lines[:max_lines]:
+        print(line, end="" if line.endswith("\n") else "\n")
+    if not args.full_diff and len(diff_lines) > max_lines:
+        print(f"... ({len(diff_lines) - max_lines} more lines; pass --full-diff to see all)")
+
+    if not args.apply:
+        print("\n[preview] No files were modified.")
+        print(
+            f"To backup and apply: python3 scripts/walker.py promote {args.name} {cand_id} --apply"
+        )
+        return 0
+
+    timestamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = BACKUPS_DIR / args.name
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_path = backup_dir / f"{timestamp}-{champion_path.name}"
+    shutil.copy2(champion_path, backup_path)
+    champion_path.write_text(cand_text, encoding="utf-8")
+    _update_last_verified(meta_path, dt.date.today().isoformat())
+
+    print(f"\n[applied] Promoted {cand_id} -> {champion_path}")
+    print(f"  backup   : {backup_path}")
+    print(f'  rollback : cp "{backup_path}" "{champion_path}"')
     return 0
 
 
@@ -997,6 +1129,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_evolve.add_argument("--run-arena", action="store_true", help="Run holdout Arena right after generation")
     p_evolve.add_argument("--dry-run", action="store_true", help="Print plan without generating")
     p_evolve.set_defaults(func=cmd_evolve)
+
+    p_promote = sub.add_parser("promote", help="Preview diff or safely apply a challenger to the champion file")
+    p_promote.add_argument("name", help="Registered asset name")
+    p_promote.add_argument("candidate", help="Candidate name (e.g. challenger_a)")
+    p_promote.add_argument("--apply", action="store_true", help="Backup champion and apply candidate")
+    p_promote.add_argument("--full-diff", action="store_true", help="Show full unified diff")
+    p_promote.set_defaults(func=cmd_promote)
 
     return parser
 

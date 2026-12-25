@@ -10,3 +10,4 @@ reports/*.promptfoo.json
 reports/*.html
 reports/*-report.md
 assets/*/candidates/
+backups/

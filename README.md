@@ -17,7 +17,8 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
    - **Challenger B (패러다임 전환)**: 기존 구현체를 숨기고 `meta.yaml` + 최신 `radar/patterns/`만으로 새로 설계한 대안 (예: 장황한 프롬프트 → 짧은 스크립트 + 최소 스킬)
 3. **메타 자기 개선 & 안전 경계**
    - `skill-walker` 자체도 `assets/skill-walker/`에 등록되어 동일한 루프로 노후화를 점검합니다.
-   - 단, **최적화 에이전트는 `holdout.yaml` 열람·수정과 최종 머지 권한을 절대 갖지 않습니다.** Reward Hacking과 과적합을 막는 고정 경계입니다.
+   - `meta.yaml`의 `north_star`(핵심 의도)와 `non_goals`(절대 되면 안 되는 모습)는 불변 제약으로 고정되어 의도 표류(Intent Drift)를 막습니다.
+   - **최적화 에이전트는 `holdout.yaml` 열람·수정과 최종 머지 권한을 절대 갖지 않습니다.** Reward Hacking과 과적합을 막는 고정 경계입니다.
 
 ## 디렉터리 구조
 
@@ -77,6 +78,12 @@ python3 scripts/walker.py arena skill-walker --dry-run
 
 # 실제 평가 실행 (기본 cli 엔진: codex, --cli antigravity 전환 가능)
 python3 scripts/walker.py arena writing --split holdout --cli antigravity
+
+# 승격 후보 diff·점수 미리보기 (원본 변경 없음)
+python3 scripts/walker.py promote writing challenger_a
+
+# 원본 백업 후 안전 반영 (HITL 최종 승인)
+python3 scripts/walker.py promote writing challenger_a --apply
 ```
 
 ## 후보(Challenger) 배치 규칙
