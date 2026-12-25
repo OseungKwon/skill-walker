@@ -56,3 +56,19 @@ metadata:
   1. 근거가 된 실패 케이스 또는 `radar/patterns/` 카드
   2. 기존 대비 단순화·변경된 핵심 구조
   3. 예상 트레이드오프 (토큰·복잡도·커버리지 변화)
+
+## CLI 실행
+
+CLI는 이 파일 기준 상대 경로 `../../scripts/walker.py`에 있다 (개인 데이터 홈 기본값: `~/.skill-walker/`).
+
+```bash
+WALKER="python3 <이 스킬 폴더>/../../scripts/walker.py"
+$WALKER list
+$WALKER capture <name> --input "..." --expected "..." --split dev
+$WALKER radar --cli antigravity
+$WALKER evolve <name> --cli antigravity --run-arena
+$WALKER arena <name> --split holdout --cli antigravity
+$WALKER critic <name> --cli antigravity
+$WALKER promote <name> <candidate>          # diff 미리보기 (--apply로 백업 후 반영)
+$WALKER walk --cli antigravity               # Dirty Check 기반 순회 브리핑
+```
