@@ -13,7 +13,7 @@
 
 - id: official-guides
   axis: official
-  query: "Anthropic Claude Code OpenAI Codex Google Antigravity official agent skill best practices 2026"
+  query: "Anthropic Claude Code OpenAI Codex Google Antigravity xAI Grok official agent skill prompt best practices 2026"
   cadence: weekly
 
 - id: harness-research
