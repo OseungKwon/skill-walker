@@ -1583,7 +1583,8 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             const v = r.verdict || "";
             let st = "healthy";
             let rs = v || "Arena 결과만 존재합니다.";
-            if (p.startsWith("PROMOTE ")) { st = "promote"; rs = p; }
+            if (p.startsWith("BLOCKED")) { st = "blocked"; rs = p; }
+            else if (p.startsWith("PROMOTE ")) { st = "promote"; rs = p; }
             else if (v.startsWith("SLEEP-TEST WARNING")) { st = "sleep"; rs = v; }
             map.set(name, {
               name,
@@ -1609,6 +1610,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
 
       const STATUS_META = {
+        blocked: { label: "필수 검증 보류", short: "BLOCKED", tone: "critic" },
         promote: { label: "승격 대기", short: "PROMOTE", tone: "promote" },
         sleep: { label: "대수면 경보", short: "SLEEP-TEST", tone: "sleep" },
         critic: { label: "설계 진단", short: "CRITIC", tone: "critic" },
@@ -1881,6 +1883,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (rep) {
           const pText = rep.promotion || "";
           const vText = rep.verdict || "";
+          if (pText.startsWith("BLOCKED")) {
+            return [{ key: "contract", label: "계약·증거 확인", skill: "/skill-walker " + name + " contract 확인해줘",
+                      cli: cliBase + " contract " + name, tone: "critic", recommended: true }, makeArena(false)];
+          }
           const pm = pText.match(/^PROMOTE\\s+(\\S+)/);
           if (pm) {
             return [
@@ -1960,6 +1966,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const champ = byId.champion;
           const pText = rep.promotion || "";
           const vText = rep.verdict || "";
+          if (pText.startsWith("BLOCKED")) {
+            return { tone: "critic", badge: "BLOCKED", headline: "승격 보류 — 필수 요구사항·증거 검증 필요",
+                     rationale: pText, focusCand: "" };
+          }
           const pm = pText.match(/^PROMOTE\\s+(\\S+)/);
           if (pm && champ && byId[pm[1]]) {
             const w = byId[pm[1]];

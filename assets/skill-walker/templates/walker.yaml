@@ -8,7 +8,7 @@ bare_model: openai:gpt-4.1
 stale_days: 14
 
 budget:
-  max_tokens_per_eval: 4000
+  # Token/tool/time ceilings live in each asset meta.yaml budget.
   max_runs_per_arena: 40
 
 paths:
@@ -23,3 +23,7 @@ arena:
     - bare
     - challenger_a
     - challenger_b
+
+# Optional independent judge. Empty values reuse each generation backend/model.
+judge_cli: ""
+judge_model: ""

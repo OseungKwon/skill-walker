@@ -123,3 +123,18 @@ python3 scripts/walker.py view writing --open
 - `assets/<name>/candidates/challenger_b.md` — 패러다임 전환 후보
 
 `bare` 대조군은 항상 자동으로 포함됩니다.
+
+
+## 필수 요구사항 계약과 승격 게이트 (v0.3)
+
+`requirements.json`은 구현과 별도로 보존할 기능·시각 스타일·출력 형식을 기록합니다. `init`은 미승인 계약 템플릿을 생성하며, 승인 계약이 없으면 `evolve`가 중단됩니다. Track A·B 모두 계약과 독립적인 참조 명세를 입력받습니다.
+
+```bash
+python3 scripts/walker.py contract stack-diagram --candidate challenger_b
+python3 scripts/walker.py contract stack-diagram --output contract-check.json
+python3 -m unittest discover -s assets/skill-walker/tests -v
+```
+
+선언 누락은 FAIL, 실제 산출물·검토 증거가 없으면 UNVERIFIED입니다. 키워드 일치만으로 PASS를 부여하지 않습니다. 모든 필수 항목 PASS, holdout 전체 통과, 기존 품질/압축·속도 조건을 충족한 후보만 승격 검토 대상으로 추천하며 `promote --apply`에도 같은 게이트를 적용합니다. 후보·계약·참조·검토 증거가 바뀌면 기존 Arena 승격 근거는 무효입니다. 기존 자산 및 과거 점수 전용 리포트도 이 게이트를 우회할 수 없습니다.
+
+실제 산출물의 의미·시각 품질은 독립 검토자가 확인해야 합니다. 로컬 검토 기록의 해시는 최신성 확인용이며 인증 수단이 아닙니다. 형식과 마이그레이션 절차는 [계약·증거 명세](assets/skill-walker/references/contract-format.md)를 참고하세요.
