@@ -1,5 +1,7 @@
 # skill-walker global configuration
 
+default_engine: cli
+default_cli: codex
 default_provider: openai:gpt-4.1
 bare_model: openai:gpt-4.1
 
