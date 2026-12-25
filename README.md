@@ -96,6 +96,10 @@ python3 scripts/walker.py promote writing challenger_a --apply
 python3 scripts/walker.py walk --dry-run
 python3 scripts/walker.py walk --cli antigravity
 python3 scripts/walker.py walk --all --skip-radar --cli antigravity
+
+# Arena 결과 시각화 대시보드 생성 및 브라우저 열기
+python3 scripts/walker.py view --open
+python3 scripts/walker.py view writing --open
 ```
 
 ## 후보(Challenger) 배치 규칙

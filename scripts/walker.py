@@ -15,8 +15,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from dashboard import build_dashboard_html
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 HOME_DIR = ROOT_DIR
@@ -1298,6 +1304,80 @@ def cmd_walk(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_view(args: argparse.Namespace) -> int:
+    if not REPORTS_DIR.exists():
+        print(
+            f"Error: reports directory not found: {REPORTS_DIR}. Run 'walker arena <name>' first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    pattern = f"{args.name}-*-result.json" if args.name else "*-result.json"
+    result_files = sorted(
+        REPORTS_DIR.glob(pattern),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not result_files:
+        print(
+            f"No Arena result JSON found matching '{pattern}' under {REPORTS_DIR}. "
+            "Run 'walker arena <name> --split holdout' first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    reports: list[dict[str, Any]] = []
+    for rf in result_files:
+        data = _load_json_state(rf)
+        if not data:
+            continue
+        asset_name = str(data.get("asset", "")).strip()
+        data["report_file"] = rf.name
+        data["updated_at"] = dt.datetime.fromtimestamp(rf.stat().st_mtime).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        diffs: dict[str, list[str]] = {}
+        if asset_name:
+            asset_dir = ASSETS_DIR / asset_name
+            meta_path = asset_dir / "meta.yaml"
+            candidates_dir = asset_dir / "candidates"
+            if meta_path.is_file() and candidates_dir.is_dir():
+                meta = parse_simple_mapping_yaml(meta_path)
+                champ_path = _resolve_champion_path(asset_dir, meta)
+                if champ_path is not None and champ_path.is_file():
+                    champ_lines = champ_path.read_text(encoding="utf-8").splitlines()
+                    for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
+                        cand_lines = cand_file.read_text(encoding="utf-8").splitlines()
+                        diff = list(
+                            difflib.unified_diff(
+                                champ_lines,
+                                cand_lines,
+                                fromfile=champ_path.name,
+                                tofile=cand_file.name,
+                                lineterm="",
+                                n=2,
+                            )
+                        )
+                        if diff:
+                            diffs[cand_file.stem] = diff[:400]
+        data["diffs"] = diffs
+        reports.append(data)
+
+    if not reports:
+        print(f"No readable Arena result JSON files found under {REPORTS_DIR}.", file=sys.stderr)
+        return 1
+
+    out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "dashboard.html")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(build_dashboard_html(reports, HOME_DIR), encoding="utf-8")
+
+    print(f"Dashboard generated: {out_path} ({len(reports)} report(s))")
+    if args.open:
+        webbrowser.open(out_path.as_uri())
+        print("Opened in default browser.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="walker",
@@ -1371,6 +1451,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_walk.add_argument("--stale-days", type=int, default=0, help="Override stale_days from walker.yaml")
     p_walk.add_argument("--dry-run", action="store_true", help="Show dirty-check plan without executing")
     p_walk.set_defaults(func=cmd_walk)
+
+    p_view = sub.add_parser("view", help="Generate a single-file HTML dashboard for Arena results")
+    p_view.add_argument("name", nargs="?", default="", help="Optional asset name filter")
+    p_view.add_argument("--open", action="store_true", help="Open generated dashboard in default browser")
+    p_view.add_argument("--output", default="", help="Custom output HTML file path")
+    p_view.set_defaults(func=cmd_view)
 
     return parser
 
