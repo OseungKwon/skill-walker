@@ -25,6 +25,7 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
 ```text
 [도구 레포: skill-walker]
 ├── walker.example.yaml             # 전역 설정 예제
+├── pricing.example.yaml            # 모델별 1M 토큰 환산 단가표 예제
 ├── radar/
 │   ├── queries.example.yaml        # 에이전트 자율 리서치 주제 예제
 │   └── patterns/

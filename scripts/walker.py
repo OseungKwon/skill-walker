@@ -36,6 +36,7 @@ RADAR_PATTERNS_DIR = RADAR_DIR / "patterns"
 REPORTS_DIR = HOME_DIR / "reports"
 BACKUPS_DIR = HOME_DIR / "backups"
 CONFIG_PATH = HOME_DIR / "walker.yaml"
+PRICING_PATH = ROOT_DIR / "pricing.example.yaml"
 WALK_STATE_PATH = HOME_DIR / "state.json"
 
 
@@ -55,7 +56,7 @@ def _configure_home(home_dir: Path) -> None:
     global HOME_DIR, ASSETS_DIR, TEMPLATE_DIR, RADAR_DIR
     global RADAR_QUERIES_PATH, RADAR_INBOX_PATH
     global RADAR_STATE_PATH, RADAR_PATTERNS_DIR, REPORTS_DIR, BACKUPS_DIR
-    global CONFIG_PATH, WALK_STATE_PATH
+    global CONFIG_PATH, PRICING_PATH, WALK_STATE_PATH
 
     HOME_DIR = home_dir
     ASSETS_DIR = HOME_DIR / "assets"
@@ -79,6 +80,11 @@ def _configure_home(home_dir: Path) -> None:
         HOME_DIR / "walker.yaml"
         if (HOME_DIR / "walker.yaml").is_file()
         else ROOT_DIR / "walker.example.yaml"
+    )
+    PRICING_PATH = (
+        HOME_DIR / "pricing.yaml"
+        if (HOME_DIR / "pricing.yaml").is_file()
+        else ROOT_DIR / "pricing.example.yaml"
     )
     WALK_STATE_PATH = HOME_DIR / "state.json"
 
@@ -353,20 +359,116 @@ def _resolve_champion_path(asset_dir: Path, meta: dict[str, Any]) -> Path | None
     return None
 
 
+def _to_int(val: Any) -> int:
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _to_float(val: Any) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _estimate_usage_from_chars(prompt: str, output: str) -> dict[str, Any]:
+    return {
+        "input_tokens": max(1, round(len(prompt) / 3.5)),
+        "cached_tokens": 0,
+        "output_tokens": max(1, round(len(output) / 3.5)),
+        "cost_usd": 0.0,
+        "estimated": True,
+        "model": "",
+    }
+
+
+def _compute_cost_usd(
+    usage: dict[str, Any],
+    model_name: str,
+    pricing: dict[str, Any],
+) -> float:
+    direct_cost = _to_float(usage.get("cost_usd", 0.0))
+    if direct_cost > 0:
+        return direct_cost
+
+    target = (model_name or str(usage.get("model", ""))).strip().lower()
+    entry: dict[str, Any] | None = None
+    if target:
+        for key, val in pricing.items():
+            if not isinstance(val, dict):
+                continue
+            k = key.lower()
+            if k == target:
+                entry = val
+                break
+        if entry is None:
+            for key, val in pricing.items():
+                if not isinstance(val, dict) or key == "default":
+                    continue
+                k = key.lower()
+                if k in target or target in k:
+                    entry = val
+                    break
+    if entry is None:
+        raw_def = pricing.get("default")
+        entry = raw_def if isinstance(raw_def, dict) else {}
+
+    in_rate = _to_float(entry.get("input_per_1m", 2.0))
+    cached_rate = _to_float(entry.get("cached_input_per_1m", 0.5))
+    out_rate = _to_float(entry.get("output_per_1m", 8.0))
+    return (
+        _to_int(usage.get("input_tokens", 0)) * in_rate
+        + _to_int(usage.get("cached_tokens", 0)) * cached_rate
+        + _to_int(usage.get("output_tokens", 0)) * out_rate
+    ) / 1_000_000.0
+
+
+def _extract_usage_dict(obj: dict[str, Any], prompt: str, output: str) -> dict[str, Any]:
+    usage_obj = obj.get("usage") or obj.get("tokenUsage") or obj.get("token_usage")
+    model_name = str(obj.get("model", "") or obj.get("model_name", ""))
+    direct_cost = _to_float(obj.get("total_cost_usd") or obj.get("cost_usd") or obj.get("cost") or 0.0)
+    if isinstance(usage_obj, dict):
+        in_tok = _to_int(usage_obj.get("input_tokens") or usage_obj.get("prompt_tokens") or usage_obj.get("inputTokens"))
+        cached_tok = _to_int(
+            usage_obj.get("cached_input_tokens")
+            or usage_obj.get("cache_read_input_tokens")
+            or usage_obj.get("cached_tokens")
+            or usage_obj.get("cachedInputTokens")
+        )
+        out_tok = _to_int(usage_obj.get("output_tokens") or usage_obj.get("completion_tokens") or usage_obj.get("outputTokens"))
+        if in_tok > 0 or out_tok > 0:
+            return {
+                "input_tokens": in_tok,
+                "cached_tokens": cached_tok,
+                "output_tokens": out_tok,
+                "cost_usd": direct_cost,
+                "estimated": False,
+                "model": model_name,
+            }
+    est = _estimate_usage_from_chars(prompt, output)
+    if direct_cost > 0:
+        est["cost_usd"] = direct_cost
+    if model_name:
+        est["model"] = model_name
+    return est
+
+
 def _run_cli_prompt(
     cli_name: str,
     prompt: str,
     timeout: int = 120,
     isolated: bool = False,
     model: str = "",
-) -> tuple[str, float]:
-    """Run a single headless prompt via a local authenticated AI CLI."""
+) -> tuple[str, float, dict[str, Any]]:
+    """Run a single headless prompt via a local authenticated AI CLI and capture token usage."""
     start = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp_cwd:
         run_cwd = tmp_cwd if isolated else None
 
         if cli_name == "claude":
-            cmd = ["claude", "-p"]
+            cmd = ["claude", "-p", "--output-format", "json"]
             if model:
                 cmd.extend(["--model", model])
             proc = subprocess.run(
@@ -382,7 +484,13 @@ def _run_cli_prompt(
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"claude failed (exit {proc.returncode}): {err}")
-            return proc.stdout.strip(), elapsed
+            raw_out = proc.stdout.strip()
+            parsed = _extract_json_object(raw_out)
+            if parsed is not None:
+                text = str(parsed.get("result") or parsed.get("text") or raw_out).strip()
+                usage = _extract_usage_dict(parsed, prompt, text)
+                return text, elapsed, usage
+            return raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out)
 
         if cli_name == "codex":
             with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
@@ -395,6 +503,7 @@ def _run_cli_prompt(
                     "--ephemeral",
                     "--sandbox",
                     "read-only",
+                    "--json",
                 ]
                 if model:
                     cmd.extend(["-m", model])
@@ -417,7 +526,37 @@ def _run_cli_prompt(
                 text = out_path.read_text(encoding="utf-8").strip() if out_path.exists() else ""
                 if not text:
                     text = proc.stdout.strip()
-                return text, elapsed
+                usage = _estimate_usage_from_chars(prompt, text)
+                detected_model = model
+                for line in proc.stdout.splitlines():
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if not detected_model and isinstance(event.get("model"), str):
+                        detected_model = event["model"]
+                    ev_usage = event.get("usage")
+                    if isinstance(ev_usage, dict):
+                        in_tok = _to_int(ev_usage.get("input_tokens"))
+                        cached_tok = _to_int(ev_usage.get("cached_input_tokens"))
+                        out_tok = _to_int(ev_usage.get("output_tokens"))
+                        if in_tok > 0 or out_tok > 0:
+                            usage = {
+                                "input_tokens": in_tok,
+                                "cached_tokens": cached_tok,
+                                "output_tokens": out_tok,
+                                "cost_usd": 0.0,
+                                "estimated": False,
+                                "model": detected_model,
+                            }
+                if detected_model and not usage.get("model"):
+                    usage["model"] = detected_model
+                return text, elapsed, usage
             finally:
                 if out_path.exists():
                     out_path.unlink()
@@ -427,7 +566,7 @@ def _run_cli_prompt(
                 "agy",
                 "--disable-slash-commands",
                 "--output-format",
-                "text",
+                "json",
             ]
             if model:
                 cmd.extend(["--model", model])
@@ -444,7 +583,20 @@ def _run_cli_prompt(
             if proc.returncode != 0:
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
-            return proc.stdout.strip(), elapsed
+            raw_out = proc.stdout.strip()
+            parsed = _extract_json_object(raw_out)
+            if parsed is not None:
+                text = str(
+                    parsed.get("result")
+                    or parsed.get("response")
+                    or parsed.get("text")
+                    or parsed.get("output")
+                    or parsed.get("content")
+                    or raw_out
+                ).strip()
+                usage = _extract_usage_dict(parsed, prompt, text)
+                return text, elapsed, usage
+            return raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out)
 
     raise ValueError(f"Unsupported CLI backend: {cli_name}")
 
@@ -484,7 +636,7 @@ def _grade_output(
         f"RUBRIC:\n{case.get('rubric', '')}\n\n"
         f"ACTUAL_OUTPUT:\n{output}\n"
     )
-    raw, _ = _run_cli_prompt(cli_name, judge_prompt, timeout=120, model=model)
+    raw, _, _ = _run_cli_prompt(cli_name, judge_prompt, timeout=120, model=model)
     parsed = _extract_json_object(raw)
     if parsed is None:
         return {"score": 0, "pass": False, "reason": f"채점 JSON 파싱 실패: {raw[:80]}"}
@@ -527,6 +679,11 @@ def _latest_radar_pattern() -> tuple[Path | None, str]:
     return latest, latest.read_text(encoding="utf-8")
 
 
+def _format_cost(cost_usd: float, estimated: bool) -> str:
+    prefix = "~$" if estimated else "$"
+    return f"{prefix}{cost_usd:.4f}"
+
+
 def _render_cli_report(
     asset_name: str,
     split: str,
@@ -552,13 +709,16 @@ def _render_cli_report(
             "",
             "## Summary",
             "",
-            "| Candidate | Rule Chars | Avg Score | Pass Rate | Avg Latency (s) | Avg Chars |",
-            "| :--- | ---: | ---: | ---: | ---: | ---: |",
+            "| Candidate | Rule Chars | Avg Score | Pass Rate | Avg Latency (s) | Avg Tokens | Est Cost | Avg Chars |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for s in summaries:
+        cost_str = _format_cost(
+            float(s.get("total_cost_usd", 0.0)), bool(s.get("cost_estimated", False))
+        )
         lines.append(
-            f"| `{s['id']}` | {s['prompt_chars']} | {s['avg_score']:.1f} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s['avg_chars']:.0f} |"
+            f"| `{s['id']}` | {s['prompt_chars']} | {s['avg_score']:.1f} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s.get('avg_tokens', 0):.0f} | {cost_str} | {s['avg_chars']:.0f} |"
         )
     lines.extend(["", "## Per-Case Results", ""])
     for d in details:
@@ -601,6 +761,7 @@ def _run_arena_cli(
         )
         return 0
 
+    pricing = parse_simple_mapping_yaml(PRICING_PATH)
     details: list[dict[str, Any]] = []
     summaries: list[dict[str, Any]] = []
     for cid, _path, _desc, prefix in candidate_specs:
@@ -608,17 +769,25 @@ def _run_arena_cli(
         pass_count = 0
         latencies: list[float] = []
         lengths: list[int] = []
+        tokens_list: list[int] = []
+        costs: list[float] = []
+        any_estimated = False
         for case in cases:
             case_id = case.get("id", "case")
             user_input = case.get("input", "")
             full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
             print(f"  Running {cid} × {case_id}...", flush=True)
-            output, latency = _run_cli_prompt(
+            output, latency, usage = _run_cli_prompt(
                 cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model
             )
+            case_cost = _compute_cost_usd(usage, model, pricing)
+            case_tokens = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
+            if usage.get("estimated", False):
+                any_estimated = True
             grade = _grade_output(cli_name, case, output, model=model)
+            cost_label = _format_cost(case_cost, bool(usage.get("estimated", False)))
             print(
-                f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s] {grade['reason']}",
+                f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s, {case_tokens} tok, {cost_label}] {grade['reason']}",
                 flush=True,
             )
             scores.append(grade["score"])
@@ -626,6 +795,8 @@ def _run_arena_cli(
                 pass_count += 1
             latencies.append(latency)
             lengths.append(len(output))
+            tokens_list.append(case_tokens)
+            costs.append(case_cost)
             details.append(
                 {
                     "candidate": cid,
@@ -636,6 +807,8 @@ def _run_arena_cli(
                     "output": output,
                     "latency": latency,
                     "chars": len(output),
+                    "usage": usage,
+                    "cost_usd": case_cost,
                     "score": grade["score"],
                     "pass": grade["pass"],
                     "reason": grade["reason"],
@@ -651,6 +824,9 @@ def _run_arena_cli(
                 "total": total,
                 "pass_rate": (pass_count / total) * 100.0,
                 "avg_latency": sum(latencies) / total,
+                "avg_tokens": sum(tokens_list) / total,
+                "total_cost_usd": sum(costs),
+                "cost_estimated": any_estimated,
                 "avg_chars": sum(lengths) / total,
             }
         )
@@ -732,7 +908,16 @@ def _run_arena_cli(
 
     print("\n=== Scorecard ===")
     _print_table(
-        ["CANDIDATE", "RULE CHARS", "AVG SCORE", "PASS RATE", "AVG LATENCY", "AVG CHARS"],
+        [
+            "CANDIDATE",
+            "RULE CHARS",
+            "AVG SCORE",
+            "PASS RATE",
+            "AVG LATENCY",
+            "AVG TOKENS",
+            "EST COST",
+            "AVG CHARS",
+        ],
         [
             [
                 s["id"],
@@ -740,6 +925,10 @@ def _run_arena_cli(
                 f"{s['avg_score']:.1f}",
                 f"{s['passed']}/{s['total']} ({s['pass_rate']:.0f}%)",
                 f"{s['avg_latency']:.1f}s",
+                f"{s.get('avg_tokens', 0):.0f}",
+                _format_cost(
+                    float(s.get("total_cost_usd", 0.0)), bool(s.get("cost_estimated", False))
+                ),
                 f"{s['avg_chars']:.0f}",
             ]
             for s in summaries
@@ -936,7 +1125,7 @@ def cmd_radar(args: argparse.Namespace) -> int:
         f"## 사용자 인박스 (radar/inbox.md)\n{inbox_block}\n"
     )
     print(f"  Researching & synthesizing via {cli_name}...", flush=True)
-    synthesized, elapsed = _run_cli_prompt(
+    synthesized, elapsed, _ = _run_cli_prompt(
         cli_name, synth_prompt, timeout=240, isolated=False, model=model
     )
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1023,7 +1212,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             f"## Champion ({champion_path.name})\n{champion_text}\n"
         )
         print("  Generating challenger_a.md (Track A: incremental compression)...", flush=True)
-        out_a, elapsed_a = _run_cli_prompt(
+        out_a, elapsed_a, _ = _run_cli_prompt(
             cli_name, prompt_a, timeout=180, isolated=True, model=model
         )
         path_a = candidates_dir / "challenger_a.md"
@@ -1046,7 +1235,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             f"## Radar Patterns\n{radar_text}\n"
         )
         print("  Generating challenger_b.md (Track B: clean-slate paradigm shift)...", flush=True)
-        out_b, elapsed_b = _run_cli_prompt(
+        out_b, elapsed_b, _ = _run_cli_prompt(
             cli_name, prompt_b, timeout=180, isolated=True, model=model
         )
         path_b = candidates_dir / "challenger_b.md"
@@ -1529,7 +1718,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
         f"## Champion ({champion_path.name})\n{champion_text}\n"
     )
     print(f"  Diagnosing design via {cli_name}...", flush=True)
-    diagnosis, elapsed = _run_cli_prompt(
+    diagnosis, elapsed, _ = _run_cli_prompt(
         cli_name, critic_prompt, timeout=180, isolated=True, model=model
     )
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
