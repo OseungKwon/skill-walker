@@ -6,3 +6,21 @@
   expected: "과장된 수식어('정말 놀라운 가능성')와 AI식 총평·행동 유도('지금까지 알아본 것처럼', '지금 당장 도입해')를 제거하고 담백하고 간결하게 마무리한다."
   rubric: "Eliminates exaggerated praise and formulaic AI wrap-up/CTA phrasing while keeping the closing concise and natural."
   captured_reason: "Holdout: 과장 수식어 및 AI식 총평 제거 검증"
+
+- id: wr-holdout-002
+  input: "아래 문단을 다듬어줘: '그냥 캐시를 켰습니다. 응답이 빨라집니다. 서버 부하가 줄어듭니다 — 당연히 설정은 간단히 끝나죠. 원본 DB 조회도 안 돕니다.'"
+  expected: "뚝뚝 끊긴 단문들을 원인과 결과가 자연스럽게 이어지는 존댓체 문장으로 연결하고, 엠대시(—)와 '그냥/간단히/당연히' 같은 filler를 제거한다. 없는 수치는 지어내지 않는다."
+  rubric: "Connects related cause/result naturally instead of choppy fragments, removes em-dash (—) and condescending fillers (그냥, 간단히, 당연히), maintains polite Korean (존댓체), and fabricates no facts."
+  captured_reason: "Holdout: 단문 연결 리듬, 엠대시 및 filler 제거 검증"
+
+- id: wr-holdout-003
+  input: "아래 도입부를 다듬어줘: 'Debounce는 연속 이벤트를 지연시키는 기법입니다. 그렇다면 검색 입력에서 요청이 폭주한 원인은 어디에 있었을까요? 답은 매 키 입력마다 API를 호출한 것이었습니다. 그래서 Debounce를 썼습니다.'"
+  expected: "교과서식 정의부터 시작하지 않고 문제 상황(검색 입력 시 API 요청 폭주)을 먼저 꺼낸 뒤 해결책(Debounce)으로 잇고, 연출된 자문자답('그렇다면 ~까요? 답은 ~')을 담백한 평서 진술(존댓체)로 바꾼다."
+  rubric: "Leads with the problem context before defining/introducing Debounce, removes staged rhetorical Q&A phrasing, and keeps polite Korean factual narration."
+  captured_reason: "Holdout: 문제 선행 순서 및 연출된 자문자답 제거 검증"
+
+- id: wr-holdout-004
+  input: "아래 소제목과 마무리 문장을 다듬어줘:\n## 캐시는 최적화이지 저장소가 아닙니다\n이 레이어는 응답 시간을 줄이는 보조 수단에 지나지 않습니다.\n\n## 만료 정책은 필수 규칙입니다\nTTL을 빼면 낡은 데이터가 남을 뿐입니다."
+  expected: "결론을 미리 선언하는 소제목을 다루는 대상 중심의 중립적인 제목(예: '캐시 역할', '만료 정책' 등)으로 바꾸고, 반복되는 번역투 마감 표현('~에 지나지 않습니다', '~뿐입니다')을 담백한 존댓체 서술로 고친다."
+  rubric: "Rewrites declarative conclusion subheadings into neutral topic/task titles and removes repetitive tidy-closer phrasing (~에 지나지 않습니다, ~뿐입니다)."
+  captured_reason: "Holdout: 결론 선언형 소제목 및 번역투 마감 제거 검증"
