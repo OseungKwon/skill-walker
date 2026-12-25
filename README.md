@@ -20,26 +20,34 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
    - `meta.yaml`의 `north_star`(핵심 의도)와 `non_goals`(절대 되면 안 되는 모습)는 불변 제약으로 고정되어 의도 표류(Intent Drift)를 막습니다.
    - **최적화 에이전트는 `holdout.yaml` 열람·수정과 최종 머지 권한을 절대 갖지 않습니다.** Reward Hacking과 과적합을 막는 고정 경계입니다.
 
-## 디렉터리 구조
+## 디렉터리 구조 (엔진 · 개인 데이터 분리)
 
 ```text
-skill-walker/
-├── walker.yaml                     # 전역 설정 (기본 모델, 예산, 경로, Arena 후보)
+[도구 레포: skill-walker]
+├── walker.example.yaml             # 전역 설정 예제
 ├── radar/
-│   ├── sources.yaml                # 감시할 공식 릴리즈 노트·가이드·벤치마크
+│   ├── sources.example.yaml        # GitHub Releases / RSS 피드 예제
+│   ├── queries.example.yaml        # 자율 웹 검색 쿼리 예제
 │   └── patterns/
-│       └── 2026-12-baseline.md     # 적용 가능한 최신 패턴 카드
+│       └── 2026-12-baseline.md     # 기준 패턴 카드
 ├── assets/
 │   ├── _template/                  # 신규 자산 등록 템플릿
 │   └── skill-walker/               # 메타 스킬 (자기 개선 대상)
-│       ├── SKILL.md
-│       ├── meta.yaml
-│       └── evals/
-│           ├── dev.yaml
-│           └── holdout.yaml
-├── scripts/
-│   └── walker.py                   # 의존성 없는 Python 표준 라이브러리 CLI
-└── reports/                        # Arena 실행 결과 리포트 저장 위치
+└── scripts/
+    └── walker.py                   # 의존성 없는 Python 표준 라이브러리 CLI
+
+[개인 데이터 홈: ~/.skill-walker/]  (--home 또는 SKILL_WALKER_HOME으로 지정)
+├── walker.yaml                     # 내 CLI/모델/예산 설정
+├── assets/                         # 내 스킬·하네스·룰 메타와 dev/holdout evals
+├── radar/
+│   ├── sources.yaml                # 구독 중인 구조화 피드
+│   ├── queries.yaml                # 자율 웹 검색 쿼리
+│   ├── inbox.md                    # 수동으로 던져두는 URL/메모 인박스
+│   ├── state.json                  # 마지막 릴리즈 수집 상태 (증분 비교용)
+│   └── patterns/                   # 누적 패턴 카드
+├── state.json                      # Dirty Check용 해시/최근 순회 기록
+├── reports/                        # Arena 및 walk 브리핑 리포트
+└── backups/                        # promote --apply 시 원본 자동 백업
 ```
 
 ## 빠른 시작
@@ -84,6 +92,11 @@ python3 scripts/walker.py promote writing challenger_a
 
 # 원본 백업 후 안전 반영 (HITL 최종 승인)
 python3 scripts/walker.py promote writing challenger_a --apply
+
+# Dirty Check 기반 전체 순회 (변경/노후 자산만 실행 후 단일 브리핑 생성)
+python3 scripts/walker.py walk --dry-run
+python3 scripts/walker.py walk --cli antigravity
+python3 scripts/walker.py walk --all --skip-radar --cli antigravity
 ```
 
 ## 후보(Challenger) 배치 규칙

@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import difflib
+import hashlib
 from html.parser import HTMLParser
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,17 +18,73 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-ASSETS_DIR = ROOT_DIR / "assets"
-TEMPLATE_DIR = ASSETS_DIR / "_template"
-RADAR_SOURCES_PATH = ROOT_DIR / "radar" / "sources.yaml"
-RADAR_PATTERNS_DIR = ROOT_DIR / "radar" / "patterns"
-REPORTS_DIR = ROOT_DIR / "reports"
-BACKUPS_DIR = ROOT_DIR / "backups"
-CONFIG_PATH = ROOT_DIR / "walker.yaml"
+HOME_DIR = ROOT_DIR
+ASSETS_DIR = HOME_DIR / "assets"
+TEMPLATE_DIR = ROOT_DIR / "assets" / "_template"
+RADAR_DIR = HOME_DIR / "radar"
+RADAR_SOURCES_PATH = RADAR_DIR / "sources.yaml"
+RADAR_QUERIES_PATH = RADAR_DIR / "queries.yaml"
+RADAR_INBOX_PATH = RADAR_DIR / "inbox.md"
+RADAR_STATE_PATH = RADAR_DIR / "state.json"
+RADAR_PATTERNS_DIR = RADAR_DIR / "patterns"
+REPORTS_DIR = HOME_DIR / "reports"
+BACKUPS_DIR = HOME_DIR / "backups"
+CONFIG_PATH = HOME_DIR / "walker.yaml"
+WALK_STATE_PATH = HOME_DIR / "state.json"
+
+
+def resolve_home_dir(cli_home: str = "") -> Path:
+    if cli_home.strip():
+        return Path(cli_home).expanduser().resolve()
+    env_home = os.environ.get("SKILL_WALKER_HOME", "").strip()
+    if env_home:
+        return Path(env_home).expanduser().resolve()
+    default_personal = Path.home() / ".skill-walker"
+    if default_personal.is_dir():
+        return default_personal.resolve()
+    return ROOT_DIR
+
+
+def _configure_home(home_dir: Path) -> None:
+    global HOME_DIR, ASSETS_DIR, TEMPLATE_DIR, RADAR_DIR
+    global RADAR_SOURCES_PATH, RADAR_QUERIES_PATH, RADAR_INBOX_PATH
+    global RADAR_STATE_PATH, RADAR_PATTERNS_DIR, REPORTS_DIR, BACKUPS_DIR
+    global CONFIG_PATH, WALK_STATE_PATH
+
+    HOME_DIR = home_dir
+    ASSETS_DIR = HOME_DIR / "assets"
+    TEMPLATE_DIR = (
+        HOME_DIR / "assets" / "_template"
+        if (HOME_DIR / "assets" / "_template").is_dir()
+        else ROOT_DIR / "assets" / "_template"
+    )
+    RADAR_DIR = HOME_DIR / "radar"
+    RADAR_SOURCES_PATH = (
+        RADAR_DIR / "sources.yaml"
+        if (RADAR_DIR / "sources.yaml").is_file()
+        else ROOT_DIR / "radar" / "sources.example.yaml"
+    )
+    RADAR_QUERIES_PATH = (
+        RADAR_DIR / "queries.yaml"
+        if (RADAR_DIR / "queries.yaml").is_file()
+        else ROOT_DIR / "radar" / "queries.example.yaml"
+    )
+    RADAR_INBOX_PATH = RADAR_DIR / "inbox.md"
+    RADAR_STATE_PATH = RADAR_DIR / "state.json"
+    RADAR_PATTERNS_DIR = RADAR_DIR / "patterns"
+    REPORTS_DIR = HOME_DIR / "reports"
+    BACKUPS_DIR = HOME_DIR / "backups"
+    CONFIG_PATH = (
+        HOME_DIR / "walker.yaml"
+        if (HOME_DIR / "walker.yaml").is_file()
+        else ROOT_DIR / "walker.example.yaml"
+    )
+    WALK_STATE_PATH = HOME_DIR / "state.json"
 
 VALID_KINDS = ("skill", "harness", "rule", "agent")
 VALID_SPLITS = ("dev", "holdout")
@@ -195,7 +253,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
 
     print("skill-walker status")
     print("  subtitle : don't sleep. use skill-walker.")
-    print(f"  root     : {ROOT_DIR}")
+    print(f"  engine   : {ROOT_DIR}")
+    print(f"  home     : {HOME_DIR}")
     print(f"  provider : {cfg.get('default_provider', 'unset')}")
     print(f"  assets   : {len(assets)}")
     for asset_dir in assets:
@@ -463,6 +522,89 @@ def _fetch_url_text(url: str, max_chars: int = 3500, timeout: int = 10) -> str:
     extractor.feed(raw)
     text = re.sub(r"\s+", " ", " ".join(extractor.chunks)).strip()
     return text[:max_chars]
+
+
+def _load_json_state(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_json_state(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _file_sha256(path: Path | None) -> str:
+    if path is None or not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _fetch_github_release(repo: str, timeout: int = 10) -> dict[str, str]:
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "skill-walker-radar/0.2",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    return {
+        "tag": str(data.get("tag_name", "")),
+        "name": str(data.get("name", "")),
+        "published_at": str(data.get("published_at", "")),
+        "url": str(data.get("html_url", "")),
+        "body": str(data.get("body", ""))[:1500],
+    }
+
+
+def _fetch_rss_items(url: str, limit: int = 5, timeout: int = 10) -> list[dict[str, str]]:
+    req = urllib.request.Request(url, headers={"User-Agent": "skill-walker-radar/0.2"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        xml_bytes = resp.read(300_000)
+    root = ET.fromstring(xml_bytes)
+    items: list[dict[str, str]] = []
+
+    def _local_tag(elem: ET.Element) -> str:
+        return elem.tag.split("}", 1)[-1]
+
+    for elem in root.iter():
+        tag = _local_tag(elem)
+        if tag not in ("item", "entry"):
+            continue
+        title = link = pub = ""
+        for child in elem:
+            ctag = _local_tag(child)
+            if ctag == "title" and not title:
+                title = (child.text or "").strip()
+            elif ctag == "link" and not link:
+                link = (child.attrib.get("href") or child.text or "").strip()
+            elif ctag in ("pubDate", "published", "updated") and not pub:
+                pub = (child.text or "").strip()
+        if title:
+            items.append({"title": title, "link": link, "date": pub})
+        if len(items) >= limit:
+            break
+    return items
+
+
+def _read_inbox_lines() -> list[str]:
+    if not RADAR_INBOX_PATH.is_file():
+        return []
+    lines: list[str] = []
+    for raw in RADAR_INBOX_PATH.read_text(encoding="utf-8").splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        lines.append(stripped)
+    return lines
 
 
 def _latest_radar_pattern() -> tuple[Path | None, str]:
@@ -790,58 +932,106 @@ def cmd_arena(args: argparse.Namespace) -> int:
 
 def cmd_radar(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "codex"))
+    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
     sources = parse_eval_cases_yaml(RADAR_SOURCES_PATH)
-    if not sources:
-        print(f"Error: no sources found in {RADAR_SOURCES_PATH}", file=sys.stderr)
-        return 1
-
+    queries = parse_eval_cases_yaml(RADAR_QUERIES_PATH)
+    inbox_lines = _read_inbox_lines()
     target_path = RADAR_PATTERNS_DIR / f"{dt.date.today().isoformat()}.md"
-    print(f"Radar: {len(sources)} source(s) -> {target_path} (cli={cli_name})")
-    _print_table(
-        ["ID", "KIND", "CADENCE", "URL"],
-        [
+
+    print(f"Radar: home={HOME_DIR} -> {target_path} (cli={cli_name})")
+    print(f"  sources : {len(sources)} ({RADAR_SOURCES_PATH})")
+    if sources:
+        _print_table(
+            ["ID", "KIND", "CADENCE", "TARGET"],
             [
-                s.get("id", "-"),
-                s.get("kind", "-"),
-                s.get("cadence", "-"),
-                s.get("url", "-"),
-            ]
-            for s in sources
-        ],
-    )
+                [
+                    s.get("id", "-"),
+                    s.get("kind", "-"),
+                    s.get("cadence", "-"),
+                    s.get("repo") or s.get("url") or "-",
+                ]
+                for s in sources
+            ],
+        )
+    print(f"  queries : {len(queries)} ({RADAR_QUERIES_PATH})")
+    for q in queries:
+        print(f"    - [{q.get('id', '-')}] {q.get('query', '')}")
+    print(f"  inbox   : {len(inbox_lines)} note(s) ({RADAR_INBOX_PATH})")
 
     if args.dry_run:
-        print("\n[dry-run] Radar sources validated. No network fetches performed.")
+        print("\n[dry-run] Radar plan validated. No network fetches performed.")
         return 0
 
+    radar_state = _load_json_state(RADAR_STATE_PATH)
+    seen_releases: dict[str, str] = dict(radar_state.get("seen_releases", {}))
     digests: list[str] = []
+
     for src in sources:
         sid = src.get("id", "source")
-        url = src.get("url", "")
-        if not url:
-            continue
-        print(f"  Fetching {sid}...", flush=True)
+        kind = src.get("kind", "rss")
+        print(f"  Fetching {sid} ({kind})...", flush=True)
         try:
-            text = _fetch_url_text(url, max_chars=3500, timeout=10)
-            digests.append(f"### Source: {sid} ({url})\n{text}")
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            if kind == "github_release":
+                repo = src.get("repo", "")
+                if not repo:
+                    continue
+                rel = _fetch_github_release(repo, timeout=10)
+                is_new = seen_releases.get(repo) != rel["tag"]
+                status = "NEW" if is_new else "UNCHANGED"
+                seen_releases[repo] = rel["tag"]
+                digests.append(
+                    f"### GitHub Release [{status}]: {repo} {rel['tag']} ({rel['published_at']})\n"
+                    f"URL: {rel['url']}\nTitle: {rel['name']}\n{rel['body']}"
+                )
+            elif kind == "rss":
+                url = src.get("url", "")
+                if not url:
+                    continue
+                items = _fetch_rss_items(url, limit=5, timeout=10)
+                bullet_lines = [
+                    f"- [{it['date']}] {it['title']} ({it['link']})" for it in items
+                ]
+                digests.append(f"### RSS: {sid} ({url})\n" + "\n".join(bullet_lines))
+            else:
+                url = src.get("url", "")
+                if not url:
+                    continue
+                text = _fetch_url_text(url, max_chars=2500, timeout=10)
+                digests.append(f"### Page: {sid} ({url})\n{text}")
+        except (urllib.error.URLError, TimeoutError, ValueError, ET.ParseError, json.JSONDecodeError) as exc:
             print(f"    ! skipped ({exc})", flush=True)
-            digests.append(f"### Source: {sid} ({url})\n[FETCH FAILED: {exc}]")
+            digests.append(f"### Source: {sid}\n[FETCH FAILED: {exc}]")
+
+    inbox_block = "\n".join(f"- {line}" for line in inbox_lines) if inbox_lines else "(empty)"
+    query_block = (
+        "\n".join(f"- {q.get('query', '')}" for q in queries if q.get("query"))
+        if queries
+        else "(none)"
+    )
 
     latest_path, latest_text = _latest_radar_pattern()
     synth_prompt = (
-        "너는 AI 스킬·하네스 아키텍처 트렌드 수집기(skill-walker Radar)다.\n"
-        "아래 기존 패턴 카드와 외부 소스 발췌본을 바탕으로, 오늘 날짜 기준의 실행 가능한 패턴 카드(P-01, P-02, ...)를 한국어 마크다운으로 갱신해라.\n"
-        "확인되지 않은 사실은 지어내지 말고, 각 카드마다 '적용 대상 / 핵심 원리 / Track A·B 액션'을 간결하게 적어라.\n"
-        "결과 마크다운 본문만 출력해라.\n\n"
+        "너는 AI 스킬·하네스 아키텍처 자율 수집기(skill-walker Radar)다.\n"
+        "1. 가능하면 웹 검색 도구로 아래 탐색 쿼리의 최신 변화(프롬프트·하네스·스킬 평가·신규 모델)를 확인한다.\n"
+        "2. 아래 구조화 피드(GitHub Releases / RSS)와 인박스 메모, 기존 패턴 카드를 함께 종합한다.\n"
+        "3. 오늘 날짜 기준의 실행 가능한 패턴 카드(P-01, P-02, ...)를 한국어 마크다운으로 갱신한다.\n"
+        "규칙:\n"
+        "- 확인되지 않은 수치·사실은 절대 지어내지 않는다.\n"
+        "- 각 카드에 `status: active | superseded`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 액션`을 적는다.\n"
+        "- 결과 마크다운 본문만 출력한다.\n\n"
         f"## 기존 패턴 카드 ({latest_path.name if latest_path else 'none'})\n{latest_text}\n\n"
-        "## 외부 소스 발췌\n" + "\n\n".join(digests)
+        f"## 자율 웹 검색 쿼리\n{query_block}\n\n"
+        f"## 사용자 인박스 (radar/inbox.md)\n{inbox_block}\n\n"
+        "## 구조화 피드 수집 결과\n" + "\n\n".join(digests)
     )
     print(f"  Synthesizing pattern cards via {cli_name}...", flush=True)
-    synthesized, elapsed = _run_cli_prompt(cli_name, synth_prompt, timeout=180, isolated=True)
+    synthesized, elapsed = _run_cli_prompt(cli_name, synth_prompt, timeout=240, isolated=False)
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
     target_path.write_text(synthesized + "\n", encoding="utf-8")
+    radar_state["seen_releases"] = seen_releases
+    radar_state["last_radar_at"] = dt.datetime.now().isoformat(timespec="seconds")
+    radar_state["last_pattern_file"] = target_path.name
+    _save_json_state(RADAR_STATE_PATH, radar_state)
     print(f"Saved radar pattern cards to {target_path} [{elapsed:.1f}s]")
     return 0
 
@@ -1079,10 +1269,187 @@ def cmd_promote(args: argparse.Namespace) -> int:
     return 0
 
 
+def _compute_dirty_reasons(
+    asset_dir: Path,
+    meta: dict[str, Any],
+    asset_state: dict[str, Any],
+    latest_radar_mtime: float,
+    stale_days: int,
+    force_all: bool,
+) -> tuple[list[str], str, str]:
+    champion_path = _resolve_champion_path(asset_dir, meta)
+    src_hash = _file_sha256(champion_path)
+    dev_hash = _file_sha256(asset_dir / "evals" / "dev.yaml")
+    reasons: list[str] = []
+
+    if force_all:
+        reasons.append("forced")
+
+    last_verified = str(meta.get("last_verified", "")).strip()
+    if not last_verified:
+        reasons.append("never_verified")
+    else:
+        try:
+            verified_date = dt.date.fromisoformat(last_verified)
+            age_days = (dt.date.today() - verified_date).days
+            if age_days > stale_days:
+                reasons.append(f"stale ({age_days}d > {stale_days}d)")
+        except ValueError:
+            reasons.append("invalid_last_verified")
+
+    prev_src = str(asset_state.get("source_sha256", ""))
+    if prev_src and src_hash != prev_src:
+        reasons.append("source_changed")
+
+    prev_dev = str(asset_state.get("dev_sha256", ""))
+    if prev_dev and dev_hash != prev_dev:
+        reasons.append("dev_changed")
+
+    last_walk_at = str(asset_state.get("last_walk_at", "")).strip()
+    if last_walk_at and latest_radar_mtime > 0:
+        try:
+            last_walk_ts = dt.datetime.fromisoformat(last_walk_at).timestamp()
+            if latest_radar_mtime > last_walk_ts:
+                reasons.append("new_radar")
+        except ValueError:
+            pass
+
+    return reasons, src_hash, dev_hash
+
+
+def cmd_walk(args: argparse.Namespace) -> int:
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)
+    assets = iter_assets()
+    if not assets:
+        print(f"No registered assets found under {ASSETS_DIR}.")
+        return 0
+
+    walk_state = _load_json_state(WALK_STATE_PATH)
+    asset_states: dict[str, Any] = dict(walk_state.get("assets", {}))
+    latest_radar_path, _ = _latest_radar_pattern()
+    latest_radar_mtime = latest_radar_path.stat().st_mtime if latest_radar_path else 0.0
+
+    plan: list[tuple[Path, dict[str, Any], list[str], str, str]] = []
+    rows: list[list[str]] = []
+    for asset_dir in assets:
+        meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
+        reasons, src_hash, dev_hash = _compute_dirty_reasons(
+            asset_dir,
+            meta,
+            asset_states.get(asset_dir.name, {}),
+            latest_radar_mtime,
+            stale_days,
+            args.all,
+        )
+        is_dirty = bool(reasons)
+        plan.append((asset_dir, meta, reasons, src_hash, dev_hash))
+        rows.append(
+            [
+                asset_dir.name,
+                str(meta.get("kind", "unknown")),
+                "YES" if is_dirty else "no",
+                ", ".join(reasons) if reasons else "clean",
+            ]
+        )
+
+    dirty_items = [item for item in plan if item[2]]
+    print(f"Walk: home={HOME_DIR} (cli={cli_name}, stale_days={stale_days}, mode={'all' if args.all else 'dirty-check'})")
+    _print_table(["ASSET", "KIND", "DIRTY", "REASONS"], rows)
+    print(f"\nSelected: {len(dirty_items)} / {len(plan)} asset(s)")
+
+    if args.dry_run:
+        print("[dry-run] Walk plan validated. No actions executed.")
+        return 0
+
+    if not args.skip_radar:
+        print("\n=== Step 1: Radar ===", flush=True)
+        cmd_radar(argparse.Namespace(cli=cli_name, dry_run=False))
+
+    briefing_rows: list[dict[str, str]] = []
+    now_iso = dt.datetime.now().isoformat(timespec="seconds")
+
+    for asset_dir, _meta, reasons, src_hash, dev_hash in dirty_items:
+        name = asset_dir.name
+        print(f"\n=== Walking: {name} ({', '.join(reasons)}) ===", flush=True)
+        if not args.arena_only:
+            cmd_evolve(
+                argparse.Namespace(
+                    name=name,
+                    tracks=args.tracks,
+                    cli=cli_name,
+                    run_arena=False,
+                    dry_run=False,
+                )
+            )
+        cmd_arena(
+            argparse.Namespace(
+                name=name,
+                split="holdout",
+                engine="cli",
+                cli=cli_name,
+                provider="",
+                dry_run=False,
+            )
+        )
+        latest_rep = _find_latest_holdout_report(name)
+        verdict = "-"
+        promotion = "-"
+        if latest_rep is not None:
+            rep_data = _load_json_state(latest_rep)
+            verdict = str(rep_data.get("verdict", "-"))
+            promotion = str(rep_data.get("promotion", "-"))
+        briefing_rows.append(
+            {
+                "asset": name,
+                "reasons": ", ".join(reasons),
+                "verdict": verdict,
+                "promotion": promotion,
+            }
+        )
+        asset_states[name] = {
+            "source_sha256": src_hash,
+            "dev_sha256": dev_hash,
+            "last_walk_at": now_iso,
+        }
+
+    walk_state["assets"] = asset_states
+    walk_state["last_walk_at"] = now_iso
+    _save_json_state(WALK_STATE_PATH, walk_state)
+
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    briefing_path = REPORTS_DIR / f"walk-{dt.date.today().isoformat()}.md"
+    lines = [
+        f"# skill-walker Briefing ({dt.date.today().isoformat()})",
+        "",
+        f"- Home: `{HOME_DIR}`",
+        f"- CLI: `{cli_name}`",
+        f"- Selected: {len(dirty_items)} / {len(plan)} asset(s)",
+        "",
+        "| Asset | Reasons | Sleep-Test Verdict | Promotion |",
+        "| :--- | :--- | :--- | :--- |",
+    ]
+    for br in briefing_rows:
+        lines.append(
+            f"| `{br['asset']}` | {br['reasons']} | {br['verdict']} | {br['promotion']} |"
+        )
+    if not briefing_rows:
+        lines.append("| (none) | all clean | - | - |")
+    briefing_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nBriefing saved to {briefing_path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="walker",
         description="skill-walker CLI — don't sleep. use skill-walker.",
+    )
+    parser.add_argument(
+        "--home",
+        default="",
+        help="Personal data home directory (default: $SKILL_WALKER_HOME, ~/.skill-walker, or repo root)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1137,12 +1504,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_promote.add_argument("--full-diff", action="store_true", help="Show full unified diff")
     p_promote.set_defaults(func=cmd_promote)
 
+    p_walk = sub.add_parser("walk", help="Run dirty-check radar + evolve + arena and emit one briefing")
+    p_walk.add_argument("--all", action="store_true", help="Force walking all assets (bypass dirty check)")
+    p_walk.add_argument("--skip-radar", action="store_true", help="Skip radar step before walking")
+    p_walk.add_argument("--arena-only", action="store_true", help="Skip evolve and run holdout Arena only")
+    p_walk.add_argument("--tracks", default="a,b", help="Comma-separated evolve tracks: a, b, or a,b")
+    p_walk.add_argument("--cli", choices=VALID_CLIS, default="", help="Override default_cli")
+    p_walk.add_argument("--stale-days", type=int, default=0, help="Override stale_days from walker.yaml")
+    p_walk.add_argument("--dry-run", action="store_true", help="Show dirty-check plan without executing")
+    p_walk.set_defaults(func=cmd_walk)
+
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    _configure_home(resolve_home_dir(args.home))
     return int(args.func(args))
 
 
