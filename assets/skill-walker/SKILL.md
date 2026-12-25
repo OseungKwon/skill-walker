@@ -59,16 +59,17 @@ metadata:
 
 ## CLI 실행
 
-CLI는 이 파일 기준 상대 경로 `../../scripts/walker.py`에 있다 (개인 데이터 홈 기본값: `~/.skill-walker/`).
+이 스킬 폴더는 단독 배포 가능(self-contained)하며, CLI는 `./scripts/walker.py`에 내장되어 있다 (개인 데이터 홈 기본값: `~/.skill-walker/`).
 
 ```bash
-WALKER="python3 <이 스킬 폴더>/../../scripts/walker.py"
+WALKER="python3 <이 스킬 폴더>/scripts/walker.py"
+$WALKER setup                                  # 최초 1회: ~/.skill-walker/ 초기화 및 로컬 CLI 자동 감지
 $WALKER list
 $WALKER capture <name> --input "..." --expected "..." --split dev
 $WALKER radar --cli antigravity
 $WALKER evolve <name> --cli antigravity --run-arena
 $WALKER arena <name> --split holdout --cli antigravity
 $WALKER critic <name> --cli antigravity
-$WALKER promote <name> <candidate>          # diff 미리보기 (--apply로 백업 후 반영)
-$WALKER walk --cli antigravity               # Dirty Check 기반 순회 브리핑
+$WALKER promote <name> <candidate>             # diff 미리보기 (--apply로 백업 후 반영)
+$WALKER walk --cli antigravity                  # Dirty Check 기반 순회 브리핑
 ```

@@ -51,9 +51,12 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
 
 ## 빠른 시작
 
-Python 3.10+ 표준 라이브러리만 사용하며 별도 `pip install`이 필요 없습니다. 실제 Arena 실행 시에는 `npx`를 통해 Promptfoo를 호출합니다.
+Python 3.10+ 표준 라이브러리만 사용하며 별도 `pip install`이 필요 없습니다. `assets/skill-walker/` 폴더 자체가 CLI(`scripts/walker.py`)와 기본 템플릿(`templates/`)을 내장한 **단독 배포 가능(Marketplace 호환) 패키지**이며, 레포 루트의 `scripts/walker.py`는 이 번들로 전달하는 얇은 shim입니다.
 
 ```bash
+# 새 환경 최초 1회 초기화 (~/.skill-walker/ 생성 및 agy/codex/claude 자동 감지)
+python3 assets/skill-walker/scripts/walker.py setup
+
 # 전체 상태 요약
 python3 scripts/walker.py status
 

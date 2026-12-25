@@ -1,0 +1,25 @@
+# Example skill-walker configuration (copy to ~/.skill-walker/walker.yaml)
+
+default_engine: cli
+default_cli: antigravity
+default_model: ""  # optional override passed to CLI (e.g. gemini-3-flash, gpt-5)
+default_provider: openai:gpt-4.1
+bare_model: openai:gpt-4.1
+stale_days: 14
+
+budget:
+  max_tokens_per_eval: 4000
+  max_runs_per_arena: 40
+
+paths:
+  assets: assets
+  radar: radar
+  reports: reports
+
+arena:
+  default_split: holdout
+  candidates:
+    - champion
+    - bare
+    - challenger_a
+    - challenger_b
