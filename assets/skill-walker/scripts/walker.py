@@ -2311,7 +2311,13 @@ def cmd_view(args: argparse.Namespace) -> int:
     out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "dashboard.html")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
-        build_dashboard_html(reports, HOME_DIR, assets=assets, initial_asset=initial_asset),
+        build_dashboard_html(
+            reports,
+            HOME_DIR,
+            assets=assets,
+            initial_asset=initial_asset,
+            walker_script=str(Path(__file__).resolve()),
+        ),
         encoding="utf-8",
     )
 
