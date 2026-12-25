@@ -64,11 +64,19 @@ python3 scripts/walker.py capture commit-message \
   --expected "docs가 아니라 chore 타입을 사용하고 마침표 없는 한국어 제목 생성" \
   --reason "타입 규칙 누락 방지"
 
+# 외부 최신 방법론 수집 및 패턴 카드 갱신 (드라이런)
+python3 scripts/walker.py radar --dry-run
+python3 scripts/walker.py radar --cli antigravity
+
+# Track A(점진 개선) + Track B(패러다임 전환) 후보 생성 (holdout.yaml 비공개)
+python3 scripts/walker.py evolve writing --cli antigravity --dry-run
+python3 scripts/walker.py evolve writing --cli antigravity --run-arena
+
 # 4파전 Arena 실행 계획 확인 (드라이런)
 python3 scripts/walker.py arena skill-walker --dry-run
 
-# 실제 Promptfoo 평가 실행
-python3 scripts/walker.py arena skill-walker --split holdout
+# 실제 평가 실행 (기본 cli 엔진: codex, --cli antigravity 전환 가능)
+python3 scripts/walker.py arena writing --split holdout --cli antigravity
 ```
 
 ## 후보(Challenger) 배치 규칙
