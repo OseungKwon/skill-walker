@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -800,6 +801,121 @@ def _render_cli_report(
     return "\n".join(lines)
 
 
+DEFAULT_JOBS = 4
+
+
+def _resolve_jobs(args: argparse.Namespace) -> int:
+    raw = getattr(args, "jobs", 0) or os.environ.get("SKILL_WALKER_JOBS", "") or DEFAULT_JOBS
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_JOBS
+
+
+def _eval_one(
+    cli_name: str, model: str, cid: str, prefix: str, case: dict[str, str], pricing: dict[str, Any]
+) -> dict[str, Any]:
+    """Generate + judge a single (candidate × case) pair. Thread-safe (per-call temp dirs)."""
+    case_id = case.get("id", "case")
+    user_input = case.get("input", "")
+    full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
+    output, latency, usage = _run_cli_prompt(
+        cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model
+    )
+    case_cost = _compute_cost_usd(usage, model, pricing)
+    case_tokens = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
+    grade = _grade_output(cli_name, case, output, model=model)
+    return {
+        "candidate": cid,
+        "case_id": case_id,
+        "input": user_input,
+        "expected": case.get("expected", ""),
+        "rubric": case.get("rubric", ""),
+        "output": output,
+        "latency": latency,
+        "chars": len(output),
+        "usage": usage,
+        "tokens": case_tokens,
+        "cost_usd": case_cost,
+        "score": grade["score"],
+        "pass": grade["pass"],
+        "reason": grade["reason"],
+    }
+
+
+def _run_eval_jobs(
+    jobs: list[tuple[str, str, str, str, dict[str, str]]],
+    pricing: dict[str, Any],
+    max_workers: int,
+) -> list[dict[str, Any]]:
+    """Run (cli, model, cid, prefix, case) jobs in parallel; results keep input order."""
+    results: list[dict[str, Any] | None] = [None] * len(jobs)
+    total = len(jobs)
+    workers = max(1, min(max_workers, total))
+    print(f"  Dispatching {total} job(s) with {workers} parallel worker(s)...", flush=True)
+    wall_start = time.monotonic()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(_eval_one, cli, model, cid, prefix, case, pricing): i
+            for i, (cli, model, cid, prefix, case) in enumerate(jobs)
+        }
+        done = 0
+        for fut in as_completed(futures):
+            i = futures[fut]
+            cli, model, cid, _prefix, case = jobs[i]
+            label = f"{cli}:{model or 'default'} × {cid} × {case.get('id', 'case')}"
+            try:
+                r = fut.result()
+            except Exception as exc:  # noqa: BLE001 - record failure, keep other jobs alive
+                r = {
+                    "candidate": cid,
+                    "case_id": case.get("id", "case"),
+                    "input": case.get("input", ""),
+                    "expected": case.get("expected", ""),
+                    "rubric": case.get("rubric", ""),
+                    "output": "",
+                    "latency": 0.0,
+                    "chars": 0,
+                    "usage": {"estimated": True},
+                    "tokens": 0,
+                    "cost_usd": 0.0,
+                    "score": 0,
+                    "pass": False,
+                    "reason": f"ERROR: {exc}",
+                    "error": True,
+                }
+            results[i] = r
+            done += 1
+            cost_label = _format_cost(r["cost_usd"], bool(r["usage"].get("estimated", False)))
+            print(
+                f"  [{done}/{total}] {label} -> {r['score']} ({'PASS' if r['pass'] else 'FAIL'}) "
+                f"[{r['latency']:.1f}s, {r['tokens']} tok, {cost_label}] {r['reason']}",
+                flush=True,
+            )
+    print(f"  Wall time: {time.monotonic() - wall_start:.1f}s", flush=True)
+    failed = [r for r in results if r and r.get("error")]
+    if failed and len(failed) == total:
+        raise RuntimeError(f"All {total} job(s) failed. First error: {failed[0]['reason']}")
+    return [r for r in results if r is not None]
+
+
+def _summarize(results: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
+    total = len(results) or 1
+    return {
+        "prompt_chars": len(prefix),
+        "avg_score": sum(r["score"] for r in results) / total,
+        "passed": sum(1 for r in results if r["pass"]),
+        "total": len(results),
+        "pass_rate": (sum(1 for r in results if r["pass"]) / total) * 100.0,
+        "avg_latency": sum(r["latency"] for r in results) / total,
+        "avg_tokens": sum(r["tokens"] for r in results) / total,
+        "total_cost_usd": sum(r["cost_usd"] for r in results),
+        "cost_estimated": any(bool(r["usage"].get("estimated", False)) for r in results),
+        "avg_chars": sum(r["chars"] for r in results) / total,
+        "errors": sum(1 for r in results if r.get("error")),
+    }
+
+
 def _run_arena_cli(
     args: argparse.Namespace,
     meta: dict[str, Any],
@@ -826,74 +942,18 @@ def _run_arena_cli(
         return 0
 
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
+    jobs = [
+        (cli_name, model, cid, prefix, case)
+        for cid, _path, _desc, prefix in candidate_specs
+        for case in cases
+    ]
+    results = _run_eval_jobs(jobs, pricing, _resolve_jobs(args))
     details: list[dict[str, Any]] = []
     summaries: list[dict[str, Any]] = []
     for cid, _path, _desc, prefix in candidate_specs:
-        scores: list[int] = []
-        pass_count = 0
-        latencies: list[float] = []
-        lengths: list[int] = []
-        tokens_list: list[int] = []
-        costs: list[float] = []
-        any_estimated = False
-        for case in cases:
-            case_id = case.get("id", "case")
-            user_input = case.get("input", "")
-            full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
-            print(f"  Running {cid} × {case_id}...", flush=True)
-            output, latency, usage = _run_cli_prompt(
-                cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model
-            )
-            case_cost = _compute_cost_usd(usage, model, pricing)
-            case_tokens = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
-            if usage.get("estimated", False):
-                any_estimated = True
-            grade = _grade_output(cli_name, case, output, model=model)
-            cost_label = _format_cost(case_cost, bool(usage.get("estimated", False)))
-            print(
-                f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s, {case_tokens} tok, {cost_label}] {grade['reason']}",
-                flush=True,
-            )
-            scores.append(grade["score"])
-            if grade["pass"]:
-                pass_count += 1
-            latencies.append(latency)
-            lengths.append(len(output))
-            tokens_list.append(case_tokens)
-            costs.append(case_cost)
-            details.append(
-                {
-                    "candidate": cid,
-                    "case_id": case_id,
-                    "input": user_input,
-                    "expected": case.get("expected", ""),
-                    "rubric": case.get("rubric", ""),
-                    "output": output,
-                    "latency": latency,
-                    "chars": len(output),
-                    "usage": usage,
-                    "cost_usd": case_cost,
-                    "score": grade["score"],
-                    "pass": grade["pass"],
-                    "reason": grade["reason"],
-                }
-            )
-        total = len(cases)
-        summaries.append(
-            {
-                "id": cid,
-                "prompt_chars": len(prefix),
-                "avg_score": sum(scores) / total,
-                "passed": pass_count,
-                "total": total,
-                "pass_rate": (pass_count / total) * 100.0,
-                "avg_latency": sum(latencies) / total,
-                "avg_tokens": sum(tokens_list) / total,
-                "total_cost_usd": sum(costs),
-                "cost_estimated": any_estimated,
-                "avg_chars": sum(lengths) / total,
-            }
-        )
+        cand_results = [r for r in results if r["candidate"] == cid]
+        details.extend({k: v for k, v in r.items() if k != "tokens"} for r in cand_results)
+        summaries.append({"id": cid, **_summarize(cand_results, prefix)})
 
     by_id = {s["id"]: s for s in summaries}
     champ_score = by_id["champion"]["avg_score"]
@@ -1049,75 +1109,39 @@ def _run_arena_matrix(
         return 0
 
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
+    jobs = [
+        (cli_name, model_name, cid, prefix, case)
+        for cli_name, model_name in targets
+        for cid, _path, _desc, prefix in candidate_specs
+        for case in cases
+    ]
+    results = _run_eval_jobs(jobs, pricing, _resolve_jobs(args))
     rows: list[dict[str, Any]] = []
     details: list[dict[str, Any]] = []
+    idx = 0
     for cli_name, model_name in targets:
         target_label = f"{cli_name}:{model_name or 'default'}"
-        print(f"\n=== Target: {target_label} ===", flush=True)
         for cid, _path, _desc, prefix in candidate_specs:
-            scores: list[int] = []
-            pass_count = 0
-            latencies: list[float] = []
-            tokens_list: list[int] = []
-            costs: list[float] = []
-            any_estimated = False
-            for case in cases:
-                case_id = case.get("id", "case")
-                user_input = case.get("input", "")
-                full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
-                print(f"  Running {target_label} × {cid} × {case_id}...", flush=True)
-                output, latency, usage = _run_cli_prompt(
-                    cli_name, full_prompt, timeout=120, isolated=(cid == "bare"), model=model_name
-                )
-                case_cost = _compute_cost_usd(usage, model_name, pricing)
-                case_tokens = _to_int(usage.get("input_tokens")) + _to_int(usage.get("output_tokens"))
-                if usage.get("estimated", False):
-                    any_estimated = True
-                grade = _grade_output(cli_name, case, output, model=model_name)
-                cost_label = _format_cost(case_cost, bool(usage.get("estimated", False)))
-                print(
-                    f"    -> {grade['score']} ({'PASS' if grade['pass'] else 'FAIL'}) [{latency:.1f}s, {case_tokens} tok, {cost_label}] {grade['reason']}",
-                    flush=True,
-                )
-                scores.append(grade["score"])
-                if grade["pass"]:
-                    pass_count += 1
-                latencies.append(latency)
-                tokens_list.append(case_tokens)
-                costs.append(case_cost)
+            cand_results = results[idx : idx + len(cases)]
+            idx += len(cases)
+            for r in cand_results:
                 details.append(
                     {
                         "target": target_label,
                         "cli": cli_name,
                         "model": model_name or "default",
-                        "candidate": cid,
-                        "case_id": case_id,
-                        "output": output,
-                        "latency": latency,
-                        "chars": len(output),
-                        "usage": usage,
-                        "cost_usd": case_cost,
-                        "score": grade["score"],
-                        "pass": grade["pass"],
-                        "reason": grade["reason"],
+                        **{k: v for k, v in r.items() if k not in ("tokens", "input", "expected", "rubric")},
                     }
                 )
-            total = len(cases)
+            summary = _summarize(cand_results, prefix)
+            summary.pop("avg_chars", None)
             rows.append(
                 {
                     "target": target_label,
                     "cli": cli_name,
                     "model": model_name or "default",
                     "id": cid,
-                    "prompt_chars": len(prefix),
-                    "avg_score": sum(scores) / total,
-                    "passed": pass_count,
-                    "total": total,
-                    "pass_rate": (pass_count / total) * 100.0,
-                    "avg_latency": sum(latencies) / total,
-                    "avg_tokens": sum(tokens_list) / total,
-                    "total_cost_usd": sum(costs),
-                    "cost_estimated": any_estimated,
+                    **summary,
                 }
             )
 
@@ -2496,6 +2520,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("--model", default="", help="Override default_model passed to the CLI backend")
     p_arena.add_argument("--models", default="", help="Comma-separated matrix targets (e.g. antigravity:default,codex:default)")
     p_arena.add_argument("--provider", default="", help="Override default_provider from walker.yaml")
+    p_arena.add_argument("--jobs", "-j", type=int, default=0, help=f"Parallel generation+judge workers (default {DEFAULT_JOBS}, env SKILL_WALKER_JOBS; 1 = sequential)")
     p_arena.add_argument("--dry-run", action="store_true", help="Preview without executing")
     p_arena.set_defaults(func=cmd_arena)
 
