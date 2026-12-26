@@ -462,6 +462,36 @@ class V04Tests(unittest.TestCase):
         self.assertEqual(decoded_tool[0]["response"], "done")
         self.assertEqual(decoded_tool[1], {})
 
+    def test_antigravity_isolated_keeps_home_and_uses_settings_flag(self) -> None:
+        captured: list[tuple[list[str], dict | None]] = []
+
+        def fake_run(cmd, **kw):
+            captured.append((list(cmd), kw.get("env")))
+            return mock.Mock(
+                returncode=0,
+                stdout=(
+                    '{"event":"init","conversation_id":"c1"}\n'
+                    '{"event":"step_update","step_update":{"step_index":0,"step_type":"user_input"}}\n'
+                    '{"event":"step_update","step_update":{"step_index":1,"step_type":"agent_response"}}\n'
+                    '{"event":"result","result":{"status":"SUCCESS","response":"OK","usage":{"input_tokens":1,"output_tokens":1}}}\n'
+                ),
+                stderr="",
+            )
+
+        with mock.patch.object(walker, "run_bounded", side_effect=fake_run):
+            text, _elapsed, usage = walker._run_cli_prompt("antigravity", "ping", isolated=True)
+
+        self.assertEqual(text, "OK")
+        self.assertEqual(usage.get("tool_calls"), 0)
+        self.assertEqual(len(captured), 1)
+        cmd, env = captured[0]
+        self.assertIsNone(env)
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertIn("--no-server", cmd)
+        self.assertIn("--sandbox", cmd)
+        self.assertIn("--settings", cmd)
+        self.assertEqual(cmd[cmd.index("--settings") + 1], "{}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ import tempfile
 import time
 import unicodedata
 import webbrowser
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,7 @@ from cache import (
     save_entry as cache_save_entry,
 )
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
-from packages import MANIFEST, bundle_files, write_generated_bundle, install_bundle
+from packages import MANIFEST, bundle_files, bundle_hashes, write_generated_bundle, install_bundle
 from dashboard import build_dashboard_html, serve_dashboard
 from traces import (
     TraceError,
@@ -668,7 +669,10 @@ def _run_cli_prompt(
     start = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp_cwd, tempfile.TemporaryDirectory() as tmp_home:
         run_cwd = tmp_cwd if isolated else None
-        run_env = _build_isolated_env(Path.home(), Path(tmp_home)) if isolated else None
+        # Antigravity (agy) uses official session flags (--disable-slash-commands,
+        # --no-server, --sandbox, --settings) while keeping real HOME so it can
+        # read its own login state without touching internal app credentials.
+        run_env = _build_isolated_env(Path.home(), Path(tmp_home)) if (isolated and cli_name != "antigravity") else None
         for name, content in (workspace_files or {}).items():
             target = Path(tmp_cwd) / name
             if not target.resolve().is_relative_to(Path(tmp_cwd).resolve()):
@@ -840,7 +844,7 @@ def _run_cli_prompt(
             if effort:
                 cmd.extend(["--effort", effort])
             if isolated:
-                cmd.extend(["--no-server", "--sandbox"])
+                cmd.extend(["--no-server", "--sandbox", "--settings", "{}"])
                 if not evaluation or not allow_tools:
                     cmd.extend(["--mode", "plan"])
             cmd.append(f"-p={effective_prompt}")
@@ -1504,7 +1508,7 @@ def _render_cli_report(
                 lines.append(f"- {c}")
             lines.append("")
     else:
-        lines.append(f"- 대수면 판정: **{verdict}**")
+        lines.append(f"- 스킬 필요성 점검: **{verdict}**")
         if promotion:
             lines.append(f"- 승격 판정: **{promotion}**")
         lines.append("")
@@ -1531,7 +1535,7 @@ def _render_cli_report(
             f"| 실행 방식 / 총 소요 시간 | {exec_mode} · 전체 **{wall_time:.1f}s** (호출당 타임아웃 `{timeout_sec}s`, 오류 `{error_count}건`) |",
             "| Bare 격리 방식 | 임시 빈 `HOME`/`CODEX_HOME` 격리 (전역 스킬·사용자 규칙 차단) |",
             f"| 비용 산정 기준 | {cost_basis} |",
-            "| 대수면 경고 기준 | `Bare >= Champion - 5점`이면 과잉 설계·노후화 경고 |",
+            "| 스킬 축소·교체 경고 기준 | `스킬 없음 >= 현재 스킬 - 5점`이면 과잉 설계·노후화 경고 |",
             "| 필수 승격 게이트 | 계약의 모든 항목과 실제 산출물 증거 PASS + holdout 전체 통과 + 현재 입력 해시 일치 |",
             "| 승격 기준 | `점수 > Champion` 또는 (`점수 >= Champion - 2점` 및 규칙 길이 `>= 30%` 축소) |",
             "| 지연 시간 회귀 게이트 | 평균 지연 시간이 Champion 대비 `+35%` 초과하면 승격 보류 |",
@@ -1577,7 +1581,7 @@ def _render_cli_report(
             f"| `{s['id']}` | {s['prompt_chars']} | {s['avg_score']:.1f} | {delta_str} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s.get('avg_tokens', 0):.0f} | {cost_str} | {s['avg_chars']:.0f} |"
         )
     lines.append("")
-    lines.append(f"- **대수면 판정**: {verdict}")
+    lines.append(f"- **스킬 필요성 점검**: {verdict}")
     if promotion:
         lines.append(f"- **승격 판정**: {promotion}")
 
@@ -1981,6 +1985,75 @@ def _gate_recommendation(recommendation, gates):
     return recommendation
 
 
+def _history_id() -> str:
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S")
+    return f"{stamp}-{uuid4().hex}"
+
+
+def _dashboard_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Keep holdout examples, judgments and generated content in the Arena report."""
+    if report.get("split") != "holdout":
+        return report
+    artifact_counts = dict(report.get("artifact_counts") or {})
+    for row in report.get("details") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("artifacts"), dict):
+            continue
+        key = str(row.get("candidate", ""))
+        artifact_counts[key] = artifact_counts.get(key, 0) + len(row["artifacts"])
+    return {**report, "details": [], "artifact_counts": artifact_counts}
+
+
+def _arena_snapshot(eval_path, cases, candidate_specs):
+    case_data = json.dumps(cases, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    eval_stat = eval_path.stat() if eval_path.is_file() else None
+    bundles = {
+        cid: bundle_hashes(Path(path))
+        for cid, path, _description, _prefix in candidate_specs
+        if path != "<none>" and Path(path).is_file()
+    }
+    return {
+        "suite_sha256": hashlib.sha256(case_data).hexdigest(),
+        "suite_stat": [eval_stat.st_mtime_ns, eval_stat.st_size] if eval_stat else None,
+        "bundles": bundles,
+    }
+
+
+def _arena_diffs(candidate_specs):
+    entries = {cid: Path(path) for cid, path, _, _ in candidate_specs if Path(path).is_file()}
+    if "champion" not in entries:
+        return {}, {}
+    champion_entry = entries["champion"]
+    champion = bundle_files(champion_entry)
+    diffs = {}
+    section_diffs = {}
+    for cid, path in entries.items():
+        if not cid.startswith("challenger_"):
+            continue
+        candidate = bundle_files(path)
+        if MANIFEST not in candidate and MANIFEST not in champion:
+            candidate = {entries["champion"].name: path.read_bytes()}
+        lines = []
+        for name in sorted(champion.keys() | candidate.keys()):
+            before = champion.get(name, b"").decode("utf-8", "replace").splitlines()
+            after = candidate.get(name, b"").decode("utf-8", "replace").splitlines()
+            lines.extend(difflib.unified_diff(
+                before, after, fromfile=f"champion/{name}", tofile=f"{cid}/{name}", lineterm=""
+            ))
+        diffs[cid] = lines[:400]
+        section_diffs[cid] = _compute_section_diffs(
+            champion[champion_entry.name].decode("utf-8", "replace"),
+            path.read_text(encoding="utf-8", errors="replace"),
+        )
+    return diffs, section_diffs
+
+
+def _save_arena_result(path: Path, payload: dict[str, Any], evidence: dict[str, Any]) -> None:
+    run_id = _history_id()
+    payload.update(run_id=run_id, evaluation=evidence)
+    _write_history("arena", run_id, _dashboard_report(payload))
+    _write_json_atomically(path, payload)
+
+
 def _run_arena_cli(
     args: argparse.Namespace,
     meta: dict[str, Any],
@@ -2009,6 +2082,8 @@ def _run_arena_cli(
         return 0
 
     captured_contracts = _capture_contracts(args.name, candidate_specs)
+    evidence = _arena_snapshot(eval_path, cases, candidate_specs)
+    diffs, section_diffs = _arena_diffs(candidate_specs)
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
     jobs = [
         (cli_name, model, effort, cid, prefix, case) if effort else (cli_name, model, cid, prefix, case)
@@ -2030,11 +2105,18 @@ def _run_arena_cli(
         bare_score = by_id["bare"]["avg_score"]
         delta = champ_score - bare_score
         if bare_score >= champ_score - 5:
-            verdict = f"SLEEP-TEST WARNING · 대수면 경보 (Bare {bare_score:.1f} vs Champion {champ_score:.1f}, Δ={delta:+.1f}) — 스킬이 과잉 설계됐거나 노후화됐을 수 있다"
+            verdict = (
+                f"SLEEP-TEST WARNING · 스킬 축소·교체 권장 "
+                f"(스킬 없음 {bare_score:.1f} vs 현재 스킬 {champ_score:.1f}, Δ={delta:+.1f}) "
+                "— 순정 모델과 비슷하거나 낮아, 짧은 후보로 교체하거나 축소·은퇴를 검토한다"
+            )
         else:
-            verdict = f"CHAMPION EFFECTIVE · 스킬 유효 (Champion {champ_score:.1f} vs Bare {bare_score:.1f}, Δ={delta:+.1f})"
+            verdict = (
+                f"CHAMPION EFFECTIVE · 스킬 유지 유효 "
+                f"(현재 스킬 {champ_score:.1f} vs 스킬 없음 {bare_score:.1f}, Δ={delta:+.1f})"
+            )
     else:
-        verdict = "PARTIAL ARENA · 일부 후보만 실행됨 (대수면 비교에는 champion,bare가 모두 필요하다)"
+        verdict = "PARTIAL ARENA · 일부 후보만 실행됨 (스킬 필요성 비교에는 champion,bare가 모두 필요하다)"
 
     gates = _gate_summaries(args.name, summaries, candidate_specs, args.split, captured_contracts)
     eligible = [row for row in summaries if row["id"].startswith("challenger_")
@@ -2046,7 +2128,7 @@ def _run_arena_cli(
     result_path = REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-result.json"
     report_path = REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-report.md"
 
-    generated_at = dt.datetime.now().isoformat(timespec="seconds")
+    generated_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     resolved_model, model_source = _resolve_cli_model(cli_name, model, results)
     run_meta = {
         "generated_at": generated_at,
@@ -2099,7 +2181,9 @@ def _run_arena_cli(
         "summaries": summaries,
         "details": details,
     }
-    result_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    payload.update(diffs=diffs, section_diffs=section_diffs)
+    _save_arena_result(result_path, payload, evidence)
+    args.arena_run_id = payload["run_id"]
     report_path.write_text(
         _render_cli_report(
             args.name,
@@ -2145,7 +2229,26 @@ def _run_arena_cli(
         ],
     )
     print("\n" + gates_markdown(gates))
-    print(f"\n대수면 판정 : {verdict}")
+    print(f"\n스킬 필요성 : {verdict}")
+    action_hints: list[str] = []
+    if verdict.startswith("SLEEP-TEST WARNING"):
+        better_challengers = [
+            s for s in summaries
+            if s["id"].startswith("challenger_")
+            and s["avg_score"] >= by_id["champion"]["avg_score"]
+            and s["prompt_chars"] < by_id["champion"]["prompt_chars"]
+        ]
+        if better_challengers:
+            pick = max(better_challengers, key=lambda r: (r["avg_score"], -r["prompt_chars"]))
+            action_hints.append(
+                f"{pick['id']}(점수 {pick['avg_score']:.1f}, 길이 {pick['prompt_chars']}자)를 검증해 교체 검토"
+            )
+        else:
+            action_hints.append("스킬을 축소·은퇴하거나 새 후보(evolve)를 생성해 다시 비교")
+    if len(cases) < 5:
+        action_hints.append(f"{args.split} {len(cases)}건으로 표본 부족 → 케이스 추가 권장")
+    if action_hints:
+        print(f"다음 행동   : {' / '.join(action_hints)}")
     if promotion:
         print(f"승격 판정   : {promotion}")
     print(f"JSON        : {result_path}")
@@ -2222,6 +2325,8 @@ def _run_arena_matrix(
         return 0
 
     captured_contracts = _capture_contracts(args.name, candidate_specs)
+    evidence = _arena_snapshot(eval_path, cases, candidate_specs)
+    diffs, section_diffs = _arena_diffs(candidate_specs)
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
     jobs = [
         (cli_name, model_name, effort, cid, prefix, case) if effort else (cli_name, model_name, cid, prefix, case)
@@ -2283,7 +2388,7 @@ def _run_arena_matrix(
         f"(점수 {best_value['avg_score']:.1f}, {_format_cost(best_value['total_cost_usd'], best_value['cost_estimated'])}, {best_value['avg_latency']:.1f}s)"
     )
 
-    generated_at = dt.datetime.now().isoformat(timespec="seconds")
+    generated_at = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     matrix_caveats: list[str] = []
     if run_stats["workers"] > 1:
         matrix_caveats.append(
@@ -2384,29 +2489,25 @@ def _run_arena_matrix(
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     result_path = REPORTS_DIR / f"{args.name}-{args.split}-matrix-result.json"
     report_path = REPORTS_DIR / f"{args.name}-{args.split}-matrix-report.md"
-    result_path.write_text(
-        json.dumps(
-            {
-                "asset": args.name,
-                "split": args.split,
-                "engine": "cli-matrix",
-                "generated_at": generated_at,
-                "targets": target_labels,
-                "resolved_models": resolved_models,
-                "run_meta": run_meta,
-                "best_quality": quality_line,
-                "best_value": value_line,
-                "recommendation": matrix_rec,
-                "promotion_gates": gates,
-                "summaries": rows,
-                "details": details,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    payload = {
+        "asset": args.name,
+        "split": args.split,
+        "engine": "cli-matrix",
+        "generated_at": generated_at,
+        "targets": target_labels,
+        "resolved_models": resolved_models,
+        "run_meta": run_meta,
+        "best_quality": quality_line,
+        "best_value": value_line,
+        "recommendation": matrix_rec,
+        "promotion_gates": gates,
+        "summaries": rows,
+        "details": details,
+        "diffs": diffs,
+        "section_diffs": section_diffs,
+    }
+    _save_arena_result(result_path, payload, evidence)
+    args.arena_run_id = payload["run_id"]
 
     exec_mode = (
         f"병렬 (`workers={run_stats['workers']}`)"
@@ -2432,7 +2533,7 @@ def _run_arena_matrix(
         f"- **최고 가성비 (최고점 3점 이내 중 최저 비용)**: {value_line}",
     ]
     if sleep_notes:
-        md_lines.extend(["", "### 대상별 대수면 판정 요약", ""])
+        md_lines.extend(["", "### 대상별 스킬 필요성 점검 요약", ""])
         for note in sleep_notes:
             md_lines.append(f"- {note}")
     md_lines.extend(["", "### 판정 해석 시 참고 사항", ""])
@@ -2668,6 +2769,23 @@ def _load_json_state(path: Path) -> dict[str, Any]:
 def _save_json_state(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_json_atomically(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False) as f:
+        temporary = Path(f.name)
+        try:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _write_history(kind: str, run_id: str, data: dict[str, Any]) -> None:
+    _write_json_atomically(REPORTS_DIR / "history" / kind / f"{run_id}.json", data)
 
 
 def _file_sha256(path: Path | None) -> str:
@@ -3166,6 +3284,16 @@ def cmd_promote(args: argparse.Namespace) -> int:
             raise ValueError("A packaged Champion requires a packaged challenger")
         champion_path.write_text(cand_text, encoding="utf-8")
     _update_last_verified(meta_path, dt.date.today().isoformat())
+    event_id = _history_id()
+    _write_history("promotion", event_id, {
+        "run_id": event_id,
+        "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "asset": args.name, "candidate": cand_id,
+        "arena_run_id": rep.get("run_id"),
+        "before": contract_check["snapshot"].get("champion_bundle_sha256"),
+        "after": bundle_hashes(champion_path),
+    })
+    _auto_refresh_dashboard()
 
     print(f"\n[반영 완료] {cand_id}를 승격했다 -> {champion_path}")
     print(f"  백업     : {backup_path}")
@@ -3238,6 +3366,14 @@ def _compute_dirty_reasons(
     return reasons, src_hash, dev_hash
 
 
+def _walk_stage(command, args: argparse.Namespace) -> str:
+    try:
+        return "succeeded" if command(args) == 0 else "failed"
+    except Exception as exc:
+        print(f"순회 단계 실패 ({command.__name__}): {exc}", file=sys.stderr)
+        return "failed"
+
+
 def cmd_walk(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
@@ -3292,62 +3428,71 @@ def cmd_walk(args: argparse.Namespace) -> int:
         print("[dry-run] 순회 계획만 확인했고 실행하지 않았다.")
         return 0
 
+    run_id = _history_id()
+    now_iso = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    walk_record = {
+        "run_id": run_id, "started_at": now_iso, "status": "running",
+        "cli": cli_name, "model": model, "effort": effort, "radar": "skipped",
+        "assets": {
+            asset_dir.name: {"status": "pending" if reasons else "skipped", "reasons": reasons}
+            for asset_dir, _, reasons, _, _ in plan
+        },
+    }
+    _write_history("walk", run_id, walk_record)
+
     if not args.skip_radar:
         print("\n=== 1단계: 레이더 ===", flush=True)
-        cmd_radar(argparse.Namespace(cli=cli_name, model=model, effort=effort, topic="", dry_run=False))
+        walk_record["radar"] = _walk_stage(
+            cmd_radar, argparse.Namespace(cli=cli_name, model=model, effort=effort, topic="", dry_run=False)
+        )
 
     briefing_rows: list[dict[str, str]] = []
-    now_iso = dt.datetime.now().isoformat(timespec="seconds")
 
     for asset_dir, _meta, reasons, src_hash, dev_hash in dirty_items:
         name = asset_dir.name
         print(f"\n=== 순회: {name} ({', '.join(reasons)}) ===", flush=True)
+        item = walk_record["assets"][name]
+        item["evolve"] = "skipped"
         if not args.arena_only:
-            cmd_evolve(
-                argparse.Namespace(
-                    name=name,
-                    tracks=args.tracks,
-                    cli=cli_name,
-                    model=model,
-                    effort=effort,
-                    run_arena=False,
-                    dry_run=False,
-                )
-            )
-        cmd_arena(
-            argparse.Namespace(
-                name=name,
-                split="holdout",
-                engine="cli",
-                cli=cli_name,
-                model=model,
-                effort=effort,
-                candidates="",
-                provider="",
-                dry_run=False,
-            )
+            item["evolve"] = _walk_stage(cmd_evolve, argparse.Namespace(
+                name=name, tracks=args.tracks, cli=cli_name, model=model, effort=effort,
+                run_arena=False, dry_run=False,
+            ))
+        arena_args = argparse.Namespace(
+            name=name, split="holdout", engine="cli", cli=cli_name, model=model, effort=effort,
+            candidates="", provider="", dry_run=False,
         )
-        latest_rep = _find_latest_holdout_report(name)
-        verdict = "-"
-        promotion = "-"
-        if latest_rep is not None:
-            rep_data = _load_json_state(latest_rep)
-            verdict = str(rep_data.get("verdict", "-"))
-            promotion = str(rep_data.get("promotion", "-"))
-        briefing_rows.append(
-            {
-                "asset": name,
-                "reasons": ", ".join(reasons),
-                "verdict": verdict,
-                "promotion": promotion,
+        item["arena"] = _walk_stage(cmd_arena, arena_args)
+        arena_id = getattr(arena_args, "arena_run_id", "")
+        arena_record = {}
+        if item["arena"] == "succeeded" and arena_id:
+            item["arena_run_id"] = arena_id
+            arena_record = _load_json_state(REPORTS_DIR / "history" / "arena" / f"{arena_id}.json")
+        if item["arena"] == "succeeded" and (
+            not arena_record or (arena_record.get("run_meta") or {}).get("error_count")
+        ):
+            item["arena"] = "failed"
+        item["status"] = "failed" if "failed" in (item["evolve"], item["arena"]) else "succeeded"
+        briefing_rows.append({
+            "asset": name, "reasons": ", ".join(reasons),
+            "verdict": arena_record.get("verdict", "Arena 실패"),
+            "promotion": arena_record.get("promotion", "-"),
+        })
+        if item["status"] == "succeeded":
+            asset_states[name] = {
+                "source_sha256": src_hash,
+                "dev_sha256": dev_hash,
+                "contract_sha256": _contract_fingerprint(asset_dir),
+                "last_walk_at": now_iso,
             }
-        )
-        asset_states[name] = {
-            "source_sha256": src_hash,
-            "dev_sha256": dev_hash,
-            "contract_sha256": _contract_fingerprint(asset_dir),
-            "last_walk_at": now_iso,
-        }
+        _write_history("walk", run_id, walk_record)
+
+    failed = walk_record["radar"] == "failed" or any(
+        item["status"] == "failed" for item in walk_record["assets"].values()
+    )
+    walk_record["status"] = "failed" if failed else "succeeded"
+    walk_record["finished_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    _write_history("walk", run_id, walk_record)
 
     walk_state["assets"] = asset_states
     walk_state["last_walk_at"] = now_iso
@@ -3362,7 +3507,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
         f"- CLI: `{cli_name}`",
         f"- 순회 대상: {len(dirty_items)} / {len(plan)}개",
         "",
-        "| 자산 | 사유 | 대수면 판정 | 승격 판정 |",
+        "| 자산 | 사유 | 스킬 필요성 점검 | 승격 판정 |",
         "| :--- | :--- | :--- | :--- |",
     ]
     for br in briefing_rows:
@@ -3382,7 +3527,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
     briefing_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\n브리핑을 저장했다: {briefing_path}")
     _auto_refresh_dashboard()
-    return 0
+    return 1 if failed else 0
 
 
 def _parse_yaml_list_field(path: Path, field_name: str) -> list[str]:
@@ -3574,14 +3719,89 @@ def _auto_refresh_dashboard() -> None:
         pass
 
 
+def _representative_holdout(report: dict[str, Any]) -> bool:
+    if report.get("split") != "holdout" or report.get("engine") != "cli":
+        return False
+    rows = {row.get("id"): row for row in report.get("summaries", [])}
+    return all(rows.get(cid, {}).get("total", 0) > 0 for cid in ("champion", "bare"))
+
+
+def _dashboard_decision(report, asset_dir, champion, candidates, contract, holdout, critic, critic_mtime):
+    if not contract["approved"]:
+        status = "contract" if contract["exists"] else "contract_missing"
+        return status, "필수 요구사항 계약을 사람이 검토해야 합니다.", ""
+    if not holdout.is_file():
+        return "blind_spot", "holdout 평가셋이 등록되어 있지 않습니다.", ""
+    if not report:
+        if critic and critic.get("verdict") not in CRITIC_NO_ACTION:
+            return "critic", critic.get("verdict_summary", ""), ""
+        return "blind_spot", "Champion과 Bare를 모두 평가한 holdout 실행이 필요합니다.", ""
+
+    rows = {row["id"]: row for row in report["summaries"]}
+    evidence = report.get("evaluation") or {}
+    evaluated = evidence.get("bundles") or {}
+    if evaluated and champion:
+        suite = holdout.stat()
+        if (evaluated.get("champion") != bundle_hashes(champion)
+                or evidence.get("suite_stat") != [suite.st_mtime_ns, suite.st_size]):
+            return "stale", "운영 버전 또는 평가셋이 평가 이후 변경됐습니다.", ""
+
+    if any(rows[cid].get("errors") for cid in ("bare", "champion")):
+        return "failed", "Champion 또는 Bare 실행 중 오류가 발생했습니다.", ""
+
+    gates = report.get("promotion_gates") or {}
+    challengers = sorted(
+        (row for cid, row in rows.items() if cid.startswith("challenger_")),
+        key=lambda row: row["avg_score"], reverse=True,
+    )
+    for row in challengers:
+        cid = row["id"]
+        gate = gates.get(cid) or {}
+        if not gate.get("eligible"):
+            continue
+        if cid in candidates and champion:
+            check = check_contract(asset_dir, candidates[cid], champion)
+            fresh = promotion_gate(check, row, rows["champion"], "holdout")
+            if (evidence and fresh["eligible"] and gate.get("snapshot") == fresh["snapshot"]
+                    and gate.get("review_sha256") == fresh["review_sha256"]):
+                return "promote", f"{cid} 필수 게이트 통과 · 사람 검토 대기", cid
+        return "stale", "평가 당시 입력 또는 독립 검증 기록을 현재 상태에서 확인할 수 없습니다.", cid
+
+    if critic and critic.get("verdict") not in CRITIC_NO_ACTION:
+        try:
+            report_time = dt.datetime.fromisoformat(report["updated_at"]).timestamp()
+        except (ValueError, KeyError):
+            report_time = 0
+        if critic_mtime >= report_time:
+            return "critic", critic.get("verdict_summary", ""), ""
+
+    for row in challengers:
+        cid = row["id"]
+        if cid in candidates and evaluated.get(cid) and evaluated[cid] != bundle_hashes(candidates[cid]):
+            return "stale", "개선 후보가 평가 이후 변경됐습니다.", cid
+        if row.get("errors") or row.get("passed", 0) < row["total"]:
+            return "failed", f"{cid} · {row.get('passed', 0)}/{row['total']} 통과", cid
+        if not row.get("budget_verified") or not rows["champion"].get("budget_verified"):
+            return "budget", f"{cid} · 실측 예산 검증이 필요합니다.", cid
+        reasons = (gates.get(cid) or {}).get("reasons") or []
+        if any("Contract UNVERIFIED" in reason for reason in reasons) and cid in candidates:
+            return "verify", f"{cid} · 필수 동작의 독립 검증이 필요합니다.", cid
+        if any("Contract FAIL" in reason for reason in reasons):
+            return "rework", f"{cid} · 필수 동작을 충족하지 못했습니다.", cid
+        break
+    if str(report.get("verdict", "")).startswith("SLEEP-TEST WARNING"):
+        return "sleep", report["verdict"], ""
+    if not gates:
+        return "legacy", "이전 결과에 필수 게이트 기록이 없습니다.", ""
+    return "healthy", "현재 평가에서 승격을 권고하는 후보가 없습니다.", ""
+
+
 def cmd_view(args: argparse.Namespace) -> int:
-    result_files: list[Path] = []
-    if REPORTS_DIR.exists():
-        result_files = sorted(
-            REPORTS_DIR.glob("*-result.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+    current_files = sorted(
+        REPORTS_DIR.glob("*-result.json"), key=lambda path: path.stat().st_mtime, reverse=True,
+    )
+    history_files = sorted((REPORTS_DIR / "history" / "arena").glob("*.json"), reverse=True)
+    result_files = current_files + history_files
 
     asset_dirs = iter_assets()
     if not result_files and not asset_dirs:
@@ -3592,145 +3812,39 @@ def cmd_view(args: argparse.Namespace) -> int:
         )
         return 1
 
-    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
-    pricing_cfg = cfg.get("pricing", {}) if isinstance(cfg.get("pricing"), dict) else {}
-    try:
-        input_per_1m = float(pricing_cfg.get("input_per_1m", 3.0))
-    except (TypeError, ValueError):
-        input_per_1m = 3.0
-    try:
-        output_per_1m = float(pricing_cfg.get("output_per_1m", 15.0))
-    except (TypeError, ValueError):
-        output_per_1m = 15.0
-    try:
-        chars_per_token = float(pricing_cfg.get("chars_per_token", 2.5))
-        if chars_per_token <= 0:
-            chars_per_token = 2.5
-    except (TypeError, ValueError):
-        chars_per_token = 2.5
-
     reports: list[dict[str, Any]] = []
-    report_mtimes: list[float] = []
+    seen_runs: set[str] = set()
     for rf in result_files:
-        data = _load_json_state(rf)
-        if not data:
+        raw = _load_json_state(rf)
+        if not raw.get("asset") or not raw.get("summaries"):
             continue
-        asset_name = str(data.get("asset", "")).strip()
-        split_name = str(data.get("split", "holdout")).strip() or "holdout"
-        if not data.get("promotion_gates"):
-            data["promotion"] = "BLOCKED: legacy/score-only report has no required-behavior verification"
+        run_id = raw.get("run_id")
+        if run_id and run_id in seen_runs:
+            continue
+        if run_id:
+            seen_runs.add(run_id)
+        data = _dashboard_report(raw)
         data["report_file"] = rf.name
-        rf_mtime = rf.stat().st_mtime
-        data["updated_at"] = dt.datetime.fromtimestamp(rf_mtime).strftime(
-            "%Y-%m-%d %H:%M"
+        if run_id:
+            data["report_file"] = f"{run_id}.json"
+        data["updated_at"] = data.get("generated_at") or dt.datetime.fromtimestamp(
+            rf.stat().st_mtime
+        ).isoformat(timespec="minutes")
+        data["model"] = data.get("resolved_model") or data.get("model") or ""
+        data["diffs"] = data.get("diffs", {}) if run_id else {}
+        data["case_count"] = (data.get("run_meta") or {}).get("case_count") or max(
+            (row.get("total", 0) for row in data["summaries"]), default=0,
         )
-        if not str(data.get("model", "")).strip():
-            cli_val = str(data.get("cli", "")).strip()
-            if cli_val == "codex":
-                codex_cfg = Path.home() / ".codex" / "config.toml"
-                detected = ""
-                if codex_cfg.is_file():
-                    m = re.search(
-                        r'^\s*model\s*=\s*"([^"]+)"',
-                        codex_cfg.read_text(encoding="utf-8", errors="ignore"),
-                        flags=re.MULTILINE,
-                    )
-                    if m:
-                        detected = m.group(1).strip()
-                data["model"] = detected or "codex (default)"
-            elif cli_val:
-                data["model"] = f"{cli_val} (default)"
-            elif data.get("provider"):
-                data["model"] = str(data.get("provider"))
-            else:
-                data["model"] = "unknown"
-        diffs: dict[str, list[str]] = {}
-        section_diffs: dict[str, list[dict[str, Any]]] = {}
-        cand_char_map: dict[str, int] = {"bare": 0}
-        if asset_name:
-            asset_dir = ASSETS_DIR / asset_name
-            eval_path = asset_dir / "evals" / f"{split_name}.yaml"
-            if eval_path.is_file():
-                case_map = {
-                    c.get("id", ""): c for c in parse_eval_cases_yaml(eval_path) if c.get("id")
-                }
-                for detail in data.get("details", []):
-                    if not isinstance(detail, dict):
-                        continue
-                    src_case = case_map.get(str(detail.get("case_id", "")))
-                    if src_case is None:
-                        continue
-                    if not detail.get("input"):
-                        detail["input"] = src_case.get("input", "")
-                    if not detail.get("expected"):
-                        detail["expected"] = src_case.get("expected", "")
-                    if not detail.get("rubric"):
-                        detail["rubric"] = src_case.get("rubric", "")
-            meta_path = asset_dir / "meta.yaml"
-            candidates_dir = asset_dir / "candidates"
-            if meta_path.is_file():
-                meta = parse_simple_mapping_yaml(meta_path)
-                champ_path = _resolve_champion_path(asset_dir, meta)
-                if champ_path is not None and champ_path.is_file():
-                    champ_text = champ_path.read_text(encoding="utf-8")
-                    cand_char_map["champion"] = len(champ_text)
-                    champ_lines = champ_text.splitlines()
-                    if candidates_dir.is_dir():
-                        for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
-                            cand_text = cand_file.read_text(encoding="utf-8")
-                            cand_char_map[cand_file.stem] = len(cand_text)
-                            cand_lines = cand_text.splitlines()
-                            diff = list(
-                                difflib.unified_diff(
-                                    champ_lines,
-                                    cand_lines,
-                                    fromfile=champ_path.name,
-                                    tofile=cand_file.name,
-                                    lineterm="",
-                                    n=2,
-                                )
-                            )
-                            if diff:
-                                diffs[cand_file.stem] = diff[:400]
-                                section_diffs[cand_file.stem] = _compute_section_diffs(
-                                    champ_text, cand_text
-                                )
 
-        input_lengths = [
-            len(str(d.get("input", "")))
-            for d in data.get("details", [])
-            if isinstance(d, dict) and d.get("input")
-        ]
-        avg_input_chars = (sum(input_lengths) / len(input_lengths)) if input_lengths else 120.0
-
-        for summary in data.get("summaries", []):
-            if not isinstance(summary, dict):
-                continue
-            sid = str(summary.get("id", ""))
-            raw_prompt_chars = summary.get("prompt_chars")
-            if raw_prompt_chars is None or (sid != "bare" and int(raw_prompt_chars or 0) == 0):
-                if sid in cand_char_map:
-                    summary["prompt_chars"] = cand_char_map[sid]
-            prompt_chars = int(summary.get("prompt_chars", 0) or 0)
-            avg_out_chars = float(summary.get("avg_chars", 0) or 0.0)
-            est_in_tok = round((prompt_chars + avg_input_chars) / chars_per_token)
-            est_out_tok = round(avg_out_chars / chars_per_token)
-            est_cost_1k = (
-                (est_in_tok * input_per_1m + est_out_tok * output_per_1m) / 1_000_000.0
-            ) * 1000.0
-            summary["est_input_tokens"] = est_in_tok
-            summary["est_output_tokens"] = est_out_tok
-            summary["est_cost_per_1k"] = round(est_cost_1k, 4)
-
-        data["pricing"] = {
-            "input_per_1m": input_per_1m,
-            "output_per_1m": output_per_1m,
-            "chars_per_token": chars_per_token,
-        }
-        data["diffs"] = diffs
-        data["section_diffs"] = section_diffs
         reports.append(data)
-        report_mtimes.append(rf_mtime)
+
+    def evaluation_time(report: dict[str, Any]) -> float:
+        try:
+            return dt.datetime.fromisoformat(report["updated_at"]).timestamp()
+        except ValueError:
+            return 0.0
+
+    reports.sort(key=evaluation_time, reverse=True)
 
     assets: list[dict[str, Any]] = []
     seen_assets: set[str] = set()
@@ -3749,13 +3863,11 @@ def cmd_view(args: argparse.Namespace) -> int:
             champ_lines = len(champ_text.splitlines())
 
         dev_count = len(parse_eval_cases_yaml(asset_dir / "evals" / "dev.yaml"))
-        holdout_count = len(parse_eval_cases_yaml(asset_dir / "evals" / "holdout.yaml"))
+        holdout_path = asset_dir / "evals" / "holdout.yaml"
+        holdout_exists = holdout_path.is_file()
         cand_dir = asset_dir / "candidates"
-        candidates = (
-            [p.stem for p in sorted(cand_dir.glob("challenger_*.md"))]
-            if cand_dir.is_dir()
-            else []
-        )
+        candidates = {path.stem: path for path in sorted(cand_dir.glob("challenger_*.md"))}
+        candidates.update({path.parent.name: path for path in sorted(cand_dir.glob("challenger_*/SKILL.md"))})
 
         critic: dict[str, Any] | None = None
         critic_mtime = 0.0
@@ -3769,43 +3881,15 @@ def cmd_view(args: argparse.Namespace) -> int:
                 critic_mtime = critic_files[0].stat().st_mtime
                 critic = _parse_critic_report(critic_files[0])
 
-        run_indices = [i for i, r in enumerate(reports) if str(r.get("asset", "")).strip() == name]
-        latest_run = reports[run_indices[0]] if run_indices else None
-        latest_run_mtime = report_mtimes[run_indices[0]] if run_indices else 0.0
-
-        triage_status = "healthy"
-        triage_reason = "안정 운영 중이다."
-        if latest_run is not None:
-            promo = str(latest_run.get("promotion", "")).strip()
-            verdict = str(latest_run.get("verdict", "")).strip()
-            if promo.startswith("BLOCKED"):
-                triage_status = "blocked"
-                triage_reason = promo
-            elif promo.startswith("PROMOTE "):
-                triage_status = "promote"
-                triage_reason = promo
-            elif verdict.startswith("SLEEP-TEST WARNING"):
-                triage_status = "sleep"
-                triage_reason = verdict
-            elif critic is not None and critic.get("verdict") not in CRITIC_NO_ACTION and critic_mtime >= latest_run_mtime:
-                triage_status = "critic"
-                triage_reason = f"설계 진단 {critic.get('verdict')}: {critic.get('verdict_summary', '')}"
-            elif holdout_count == 0:
-                triage_status = "blind_spot"
-                triage_reason = "holdout 평가셋이 비어 있어 승격·과적합을 검증할 수 없다."
-            else:
-                triage_status = "healthy"
-                triage_reason = verdict or "Champion이 Bare보다 유효하다."
-        else:
-            if critic is not None and critic.get("verdict") not in CRITIC_NO_ACTION:
-                triage_status = "critic"
-                triage_reason = f"설계 진단 {critic.get('verdict')}: {critic.get('verdict_summary', '')}"
-            elif holdout_count == 0:
-                triage_status = "blind_spot"
-                triage_reason = "holdout 평가셋이 없고 Arena도 아직 실행하지 않았다."
-            else:
-                triage_status = "blind_spot"
-                triage_reason = "등록만 했고 Arena는 아직 실행하지 않았다."
+        run_indices = [i for i, report in enumerate(reports) if report["asset"] == name]
+        representative = next((
+            i for i in run_indices
+            if _representative_holdout(reports[i])
+        ), None)
+        latest_run = reports[representative] if representative is not None else None
+        if representative is not None:
+            run_indices.remove(representative)
+            run_indices.insert(0, representative)
 
         contract_info: dict[str, Any] = {
             "exists": False,
@@ -3826,6 +3910,11 @@ def cmd_view(args: argparse.Namespace) -> int:
             except (OSError, json.JSONDecodeError):
                 pass
 
+        triage_status, triage_reason, review_candidate = _dashboard_decision(
+            latest_run, asset_dir, champ_path, candidates, contract_info,
+            holdout_path, critic, critic_mtime,
+        )
+
         assets.append(
             {
                 "name": name,
@@ -3839,8 +3928,11 @@ def cmd_view(args: argparse.Namespace) -> int:
                 "champion_chars": champ_chars,
                 "champion_lines": champ_lines,
                 "dev_count": dev_count,
-                "holdout_count": holdout_count,
-                "candidates": candidates,
+                "holdout_count": latest_run["case_count"] if latest_run else None,
+                "holdout_exists": holdout_exists,
+                "candidates": list(candidates),
+                "representative": representative,
+                "review_candidate": review_candidate,
                 "contract": contract_info,
                 "critic": critic,
                 "run_indices": run_indices,
@@ -3854,14 +3946,8 @@ def cmd_view(args: argparse.Namespace) -> int:
         if not rname or rname in seen_assets:
             continue
         seen_assets.add(rname)
-        promo = str(rep.get("promotion", "")).strip()
-        verdict = str(rep.get("verdict", "")).strip()
-        if promo.startswith("PROMOTE "):
-            ts, tr = "promote", promo
-        elif verdict.startswith("SLEEP-TEST WARNING"):
-            ts, tr = "sleep", verdict
-        else:
-            ts, tr = "healthy", verdict or "Arena 결과만 있다."
+        related = [i for i, report in enumerate(reports) if report["asset"] == rname]
+        representative = next((i for i in related if _representative_holdout(reports[i])), None)
         assets.append(
             {
                 "name": rname,
@@ -3875,12 +3961,14 @@ def cmd_view(args: argparse.Namespace) -> int:
                 "champion_chars": 0,
                 "champion_lines": 0,
                 "dev_count": 0,
-                "holdout_count": 0,
+                "holdout_count": reports[representative]["case_count"] if representative is not None else None,
+                "holdout_exists": None,
                 "candidates": [],
                 "critic": None,
-                "run_indices": [i for i, r in enumerate(reports) if str(r.get("asset", "")).strip() == rname],
-                "triage_status": ts,
-                "triage_reason": tr,
+                "representative": representative,
+                "run_indices": related,
+                "triage_status": "archived",
+                "triage_reason": "현재 등록 자산을 찾을 수 없습니다.",
             }
         )
 
@@ -3891,8 +3979,10 @@ def cmd_view(args: argparse.Namespace) -> int:
     initial_asset = (args.name or "").strip()
     out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "dashboard.html")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Attach relative URL for artifacts stored under out_path.parent (enables iframe preview via --serve)
+    # Serve only the dev artifacts referenced by this dashboard.
     base_dir = out_path.parent.resolve()
+    artifact_dir = (REPORTS_DIR / "artifacts").resolve()
+    previews: set[str] = set()
     for rep in reports:
         for d in rep.get("details") or []:
             if not isinstance(d, dict) or not isinstance(d.get("artifacts"), dict):
@@ -3907,24 +3997,23 @@ def cmd_view(args: argparse.Namespace) -> int:
                 except (OSError, ValueError):
                     pass
 
-    lazy_runs_dir = None if args.output else (base_dir / "runs")
-    out_path.write_text(
-        build_dashboard_html(
-            reports,
-            HOME_DIR,
-            assets=assets,
-            initial_asset=initial_asset,
-            walker_script=str(Path(__file__).resolve()),
-            lazy_runs_dir=lazy_runs_dir,
-        ),
-        encoding="utf-8",
+    latest_walk_path = max((REPORTS_DIR / "history" / "walk").glob("*.json"), default=None)
+    latest_walk = _load_json_state(latest_walk_path) if latest_walk_path else {}
+    promotions = [
+        event for path in sorted((REPORTS_DIR / "history" / "promotion").glob("*.json"))
+        if (event := _load_json_state(path))
+    ]
+    html = build_dashboard_html(
+        reports, HOME_DIR, assets=assets, initial_asset=initial_asset,
+        walker_script=str(Path(__file__).resolve()), latest_walk=latest_walk, promotions=promotions,
     )
+    out_path.write_text(html, encoding="utf-8")
 
     print(
         f"대시보드를 생성했다: {out_path} (자산 {len(assets)}개, 리포트 {len(reports)}개)"
     )
     if getattr(args, "serve", False):
-        serve_dashboard(out_path, port=int(getattr(args, "port", 0) or 0))
+        serve_dashboard(out_path, port=int(getattr(args, "port", 0) or 0), previews=previews)
     elif args.open:
         webbrowser.open(out_path.as_uri())
         print("기본 브라우저로 열었다.")
@@ -4011,12 +4100,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
     )
     print(f"  {cli_name}로 설계 진단 중...", flush=True)
     diagnosis, elapsed, _ = _run_cli_prompt(
-        cli_name,
-        critic_prompt,
-        timeout=180,
-        isolated=(cli_name != "antigravity"),
-        model=model,
-        effort=effort,
+        cli_name, critic_prompt, timeout=180, isolated=True, model=model, effort=effort
     )
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     header = (
