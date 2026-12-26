@@ -20,6 +20,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
@@ -933,24 +934,105 @@ def _deterministic_match(case: dict[str, str], output: str) -> dict[str, Any] | 
     return None
 
 
-def _summarize_active_radar(radar_text: str) -> str:
-    """Keep active pattern cards verbatim and collapse superseded cards into an index."""
-    if not radar_text.strip() or "status:" not in radar_text:
+_RADAR_INACTIVE_STATUSES = {"superseded", "rejected", "retired"}
+_RADAR_ACTIVE_STATUSES = {"active", "proposed", "trialed", "proven"}
+_RADAR_ACTIVE_CAP = 12
+
+
+def _parse_radar_tags(section: str) -> set[str]:
+    match = re.search(r"(?im)^\s*[-*]?\s*\*{0,2}`?tags`?\*{0,2}\s*:\s*(.+)$", section)
+    if not match:
+        return set()
+    raw = match.group(1).strip().strip("`")
+    raw = re.sub(r"#.*$", "", raw).strip().strip("[]")
+    return {t.strip().strip("`'\"").lower() for t in re.split(r"[,/]", raw) if t.strip()}
+
+
+def _parse_radar_status(section: str) -> str:
+    match = re.search(r"(?im)^\s*[-*]?\s*\*{0,2}`?status`?\*{0,2}\s*:\s*`?([a-z_-]+)`?", section)
+    return match.group(1).strip().lower() if match else ""
+
+
+def _summarize_active_radar(
+    radar_text: str,
+    asset_kind: str = "",
+    asset_tags: list[str] | None = None,
+) -> str:
+    """Keep relevant active pattern cards verbatim and collapse inactive/off-tag cards into indexes."""
+    if not radar_text.strip() or not re.search(r"(?im)^\s*[-*]?\s*\*{0,2}`?status`?\*{0,2}\s*:", radar_text):
         return radar_text
+    target_tags = {t.strip().lower() for t in (asset_tags or []) if str(t).strip()}
+    if asset_kind.strip():
+        target_tags.add(asset_kind.strip().lower())
+
     sections = re.split(r"(?=^#{2,3}\s+)", radar_text, flags=re.MULTILINE)
     kept: list[str] = []
-    superseded_titles: list[str] = []
+    inactive_titles: list[str] = []
+    filtered_titles: list[str] = []
     for sec in sections:
-        if re.search(r"(?im)^\s*[-*]?\s*`?status`?\s*:\s*`?superseded`?\b", sec):
-            first_line = sec.strip().splitlines()[0].lstrip("#").strip()
-            superseded_titles.append(first_line)
-        else:
-            kept.append(sec)
-    if not superseded_titles:
+        header = sec.strip().splitlines()[0] if sec.strip() else ""
+        is_card = bool(re.match(r"^#{2,3}\s+P-\d+", header))
+        status = _parse_radar_status(sec)
+        if status in _RADAR_INACTIVE_STATUSES:
+            first_line = header.lstrip("#").strip()
+            inactive_titles.append(f"{first_line} (`{status}`)")
+            continue
+        if is_card and target_tags:
+            card_tags = _parse_radar_tags(sec)
+            if card_tags and "all" not in card_tags and not (card_tags & target_tags):
+                first_line = header.lstrip("#").strip()
+                filtered_titles.append(f"{first_line} (tags: {', '.join(sorted(card_tags))})")
+                continue
+        kept.append(sec)
+    if not inactive_titles and not filtered_titles:
         return radar_text
     result = "".join(kept).rstrip()
-    result += "\n\n## Superseded 카드 인덱스 (세부 생략)\n" + "\n".join(f"- {t}" for t in superseded_titles) + "\n"
+    if filtered_titles:
+        result += (
+            "\n\n## 비관련 태그 카드 인덱스 (세부 생략)\n"
+            + "\n".join(f"- {t}" for t in filtered_titles)
+            + "\n"
+        )
+    if inactive_titles:
+        result += (
+            "\n\n## 비활성 카드 인덱스 (superseded/rejected/retired)\n"
+            + "\n".join(f"- {t}" for t in inactive_titles)
+            + "\n"
+        )
     return result
+
+
+def _lint_radar_markdown(radar_text: str, active_cap: int = _RADAR_ACTIVE_CAP) -> list[str]:
+    """Return lightweight quality warnings for a radar pattern card markdown document."""
+    warnings: list[str] = []
+    sections = re.split(r"(?=^#{2,3}\s+P-\d+)", radar_text, flags=re.MULTILINE)
+    active_count = 0
+    for sec in sections:
+        stripped = sec.strip()
+        if not re.match(r"^#{2,3}\s+P-\d+", stripped):
+            continue
+        title = stripped.splitlines()[0].lstrip("#").strip()
+        status = _parse_radar_status(sec)
+        if not status:
+            warnings.append(f"{title}: status 필드 누락")
+        elif status in _RADAR_ACTIVE_STATUSES:
+            active_count += 1
+        if status not in _RADAR_INACTIVE_STATUSES and not _parse_radar_tags(sec):
+            warnings.append(f"{title}: tags 필드 누락")
+        urls = re.findall(r"https?://[^\s\)\]>\"'`]+", sec)
+        if status not in _RADAR_INACTIVE_STATUSES and urls:
+            has_specific = False
+            for url in urls:
+                cleaned = url.rstrip(".,;:")
+                parsed = urlparse(cleaned)
+                if parsed.path and parsed.path != "/":
+                    has_specific = True
+                    break
+            if not has_specific:
+                warnings.append(f"{title}: 출처 URL이 도메인 루트뿐임 (구체 문서/레포/논문 경로 필요)")
+    if active_count > active_cap:
+        warnings.append(f"활성 계열 카드 {active_count}장 > 상한 {active_cap}장 (통합/retired 검토 필요)")
+    return warnings
 
 
 def _distribute_judge_usage(usage: dict[str, Any], count: int) -> list[dict[str, Any]]:
@@ -2611,31 +2693,61 @@ def cmd_radar(args: argparse.Namespace) -> int:
         print(f"  추가 주제      : {topic}")
     print(f"  조사 주제      : {len(queries)}개 ({RADAR_QUERIES_PATH})")
     for q in queries:
-        print(f"    - [{q.get('id', '-')}] {q.get('query', '')}")
+        axis_tag = q.get("axis", "")
+        cadence_tag = q.get("cadence", "")
+        meta_bits = ", ".join(b for b in (axis_tag, cadence_tag) if b)
+        suffix = f" ({meta_bits})" if meta_bits else ""
+        print(f"    - [{q.get('id', '-')}]{suffix} {q.get('query', '')}")
     print(f"  인박스         : {len(inbox_lines)}건 ({RADAR_INBOX_PATH})")
 
     if args.dry_run:
+        if latest_text:
+            for warn in _lint_radar_markdown(latest_text):
+                print(f"  [경고] {warn}")
         print("\n[dry-run] 조사 계획만 확인했고 CLI는 호출하지 않았다.")
         return 0
 
     inbox_block = "\n".join(f"- {line}" for line in inbox_lines) if inbox_lines else "(empty)"
-    query_lines = [q.get("query", "") for q in queries if q.get("query")]
+    query_lines = []
+    for q in queries:
+        text = q.get("query", "")
+        if not text:
+            continue
+        axis_tag = q.get("axis", "")
+        cadence_tag = q.get("cadence", "")
+        prefix = f"[{axis_tag}/{cadence_tag}] " if (axis_tag or cadence_tag) else ""
+        query_lines.append(f"{prefix}{text}")
     if topic:
-        query_lines.insert(0, topic)
+        scope_instruction = (
+            f"이번 실행은 **타깃 주제 조사(--topic)**다: `{topic}`.\n"
+            "전체 3축을 넓게 재조사하지 말고, 이 주제와 직접 관련된 신규 변화·반례 **1~3장만** 추가하거나 기존 카드 상태를 갱신한다.\n"
+        )
+    else:
+        scope_instruction = (
+            "웹 검색을 활용해 **3개 축이 균형 있게 섞이도록** 조사해 패턴 카드를 갱신해라.\n"
+            "조사 3축:\n"
+            "1. `practitioner` (실전 GitHub 레포·커뮤니티): 하네스·스킬·훅·메모리·보안 스캐너의 구체적 실무 패턴 (특정 단일 레포에 편중 금지)\n"
+            "2. `official` (공식 가이드·릴리즈): Anthropic, OpenAI, Google 등 공식 에이전트·스킬·모델 변경점\n"
+            "3. `research` (평가·벤치마크·논문): 과적합·보상 해킹·스킬 비대화 방지 및 불필요해진 기법(뺄셈 레이더)\n"
+        )
     query_block = "\n".join(f"- {q}" for q in query_lines) if query_lines else "(none)"
 
     synth_prompt = (
         f"오늘은 {dt.date.today().isoformat()}이다. 너는 skill-walker의 레이더(최신 방법론 조사) 에이전트다.\n"
-        "아래 기존 패턴 카드를 기준으로, 웹 검색을 활용해 **3개 축이 균형 있게 섞이도록** 조사해 패턴 카드를 갱신해라.\n"
-        "조사 3축:\n"
-        "1. `practitioner` (실전 인기 GitHub 레포·커뮤니티): Everything Claude Code(ECC) 같은 인기 하네스·스킬·훅·메모리·보안 스캐너 레포의 실무 패턴 (바로 코드·구조로 옮겨 쓸 수 있는 것 우선)\n"
-        "2. `official` (공식 가이드·릴리즈): Anthropic, OpenAI, Google 공식 에이전트·스킬·모델 변경점\n"
-        "3. `research` (평가·벤치마크·논문): 과적합·보상 해킹·스킬 비대화 방지 기법\n"
+        f"{scope_instruction}"
         "규칙:\n"
-        "- arXiv 논문 위주로만 치우치지 말고 `practitioner` 축의 인기 GitHub 레포 패턴을 반드시 포함한다.\n"
-        "- 기존 패턴 카드에 이미 있는 일반론은 길게 반복하지 말고, 새로 추가되거나 기존 카드를 대체(superseded)해야 할 인사이트 위주로 정리한다.\n"
-        "- 확인되지 않은 수치·사실·날짜는 절대 지어내지 않고, 찾은 출처 URL을 함께 적는다.\n"
-        "- 각 카드(P-01, P-02, ...)마다 `status: active | superseded`, `axis: practitioner | official | research`, `출처`, `적용 대상`, `핵심 원리`, `Track A·B 적용 방향`을 간결하게 적는다.\n"
+        "- 기존 카드에 이미 있는 일반론은 길게 반복하지 말고, 신규 변화·대체(superseded)·불필요화(retired) 중심으로 정리한다.\n"
+        f"- 활성 계열(`proposed`/`trialed`/`proven`) 카드는 **최대 {_RADAR_ACTIVE_CAP}장** 이하로 유지한다. 새 카드를 넣을 때는 오래되거나 중복된 카드를 통합/은퇴시킨다.\n"
+        "- 확인되지 않은 수치·사실·날짜는 절대 지어내지 않는다.\n"
+        "- 출처 URL은 **경로(`/...`)가 포함된 구체 문서·레포·논문 URL만** 적는다. 도메인 루트(`https://arxiv.org` 등)만 찾을 수 있는 주장은 카드에 넣지 않는다.\n"
+        "- 각 카드(`## P-01. 제목`)마다 아래 필드를 간결하게 적는다:\n"
+        "  - `status`: `proposed | trialed | proven | rejected | retired | superseded` (외부 신규 수집은 `proposed`로 시작)\n"
+        "  - `axis`: `practitioner | official | research`\n"
+        "  - `tags`: 자산 필터링용 쉼표 구분 태그 (예: `all` 또는 `skill, rule, code-gen, writing, visual, safety, harness`)\n"
+        "  - `source_url`: 구체 직결 URL\n"
+        "  - `verified_on`: 확인일 (`YYYY-MM-DD`)\n"
+        "  - `evidence`: Arena 검증 결과 (미검증 시 생략)\n"
+        "  - `핵심 원리`, `Track A·B 적용 방향`\n"
         "- 설명 문구 없이 바로 파일에 저장할 수 있는 한국어 마크다운 본문만 출력한다.\n\n"
         f"## 기존 패턴 카드 ({latest_path.name if latest_path else 'none'})\n{latest_text}\n\n"
         f"## 탐색 주제\n{query_block}\n\n"
@@ -2645,6 +2757,7 @@ def cmd_radar(args: argparse.Namespace) -> int:
     synthesized, elapsed, _ = _run_cli_prompt(
         cli_name, synth_prompt, timeout=240, isolated=False, model=model, effort=effort
     )
+    radar_warnings = _lint_radar_markdown(synthesized)
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
     target_path.write_text(synthesized + "\n", encoding="utf-8")
 
@@ -2654,6 +2767,10 @@ def cmd_radar(args: argparse.Namespace) -> int:
     radar_state["cli"] = cli_name
     _save_json_state(RADAR_STATE_PATH, radar_state)
     print(f"패턴 카드를 저장했다: {target_path} [{elapsed:.1f}s]")
+    if radar_warnings:
+        print(f"  [레이더 품질 경고 {len(radar_warnings)}건]")
+        for warn in radar_warnings:
+            print(f"    - {warn}")
     return 0
 
 
@@ -2703,8 +2820,13 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     # Strict boundary: NEVER read evals/holdout.yaml inside evolve.
     meta_text = meta_path.read_text(encoding="utf-8")
     dev_text = dev_path.read_text(encoding="utf-8")
+    asset_tags = _parse_yaml_list_field(meta_path, "tags")
+    if not asset_tags and str(meta.get("tags", "")).strip():
+        asset_tags = [t.strip() for t in re.split(r"[,/]", str(meta.get("tags", "")).strip("[]")) if t.strip()]
     latest_radar_path, radar_text = _latest_radar_pattern()
-    radar_text = _summarize_active_radar(radar_text)
+    radar_text = _summarize_active_radar(
+        radar_text, asset_kind=str(meta.get("kind", "")), asset_tags=asset_tags
+    )
     candidates_dir = asset_dir / "candidates"
     north_star_status = (
         "설정됨"
@@ -3835,8 +3957,13 @@ def cmd_critic(args: argparse.Namespace) -> int:
         return 1
 
     # Strict boundary: NEVER read evals/holdout.yaml or per-case holdout details.
+    asset_tags = _parse_yaml_list_field(meta_path, "tags")
+    if not asset_tags and str(meta.get("tags", "")).strip():
+        asset_tags = [t.strip() for t in re.split(r"[,/]", str(meta.get("tags", "")).strip("[]")) if t.strip()]
     latest_radar_path, radar_text = _latest_radar_pattern()
-    radar_text = _summarize_active_radar(radar_text)
+    radar_text = _summarize_active_radar(
+        radar_text, asset_kind=str(meta.get("kind", "")), asset_tags=asset_tags
+    )
     latest_report = _find_latest_holdout_report(args.name)
     aggregate_summary = "(no holdout report yet)"
     if latest_report is not None:
