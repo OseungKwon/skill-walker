@@ -36,7 +36,7 @@ from cache import (
 )
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
 from packages import MANIFEST, bundle_files, write_generated_bundle, install_bundle
-from dashboard import build_dashboard_html
+from dashboard import build_dashboard_html, serve_dashboard
 from traces import (
     TraceError,
     extract_case_heuristic,
@@ -1597,7 +1597,10 @@ def _eval_one(
     case_id = case.get("id", "case")
     user_input = case.get("input", "")
     bundle = policy.get("bundles", {}).get(cid)
-    is_package = isinstance(bundle, dict) and MANIFEST in bundle
+    has_extra_files = isinstance(bundle, dict) and any(
+        name not in ("SKILL.md", MANIFEST) for name in bundle
+    )
+    is_package = isinstance(bundle, dict) and MANIFEST in bundle and has_extra_files
     # Avoid sending full SKILL.md twice (inline + workspace) for multi-file packages.
     if is_package:
         full_prompt = (
@@ -2065,6 +2068,7 @@ def _run_arena_cli(
         print(f"승격 판정   : {promotion}")
     print(f"JSON        : {result_path}")
     print(f"리포트      : {report_path}")
+    _auto_refresh_dashboard()
     return 0
 
 
@@ -2420,6 +2424,7 @@ def _run_arena_matrix(
     print(f"최고 가성비 (관측 순위): {value_line}")
     print(f"JSON         : {result_path}")
     print(f"리포트      : {report_path}")
+    _auto_refresh_dashboard()
     return 0
 
 
@@ -2715,6 +2720,24 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     print(f"  contract     : {asset_dir / 'requirements.json'} (approved; included in A/B)")
     print("  holdout.yaml : 제외 (진화 에이전트 열람 금지)")
     print(f"  패턴 카드    : {latest_radar_path.name if latest_radar_path else '없음'}")
+    raw_needs_tools = str(meta.get("needs_tools", "true")).strip().lower()
+    exec_mode = "No-Tools (순수 텍스트)" if raw_needs_tools in ("false", "0", "no", "off") else "Full (도구 허용)"
+    print(f"  실행 모드    : {exec_mode}")
+    ns_text = str(meta.get("north_star", "")).strip()
+    non_goals = _parse_yaml_list_field(meta_path, "non_goals")
+    reqs = _contract.get("requirements", []) if isinstance(_contract, dict) else []
+    print("\n  === 핵심 규칙 요약 (Preflight) ===")
+    if ns_text:
+        print(f"  - north_star : {ns_text}")
+    if non_goals:
+        print(f"  - 금지(non_goals): {' | '.join(non_goals[:4])}")
+    for req in reqs[:6]:
+        if isinstance(req, dict):
+            must_short = str(req.get("must", "")).strip()
+            if len(must_short) > 100:
+                must_short = must_short[:97] + "..."
+            print(f"  - [{req.get('id', 'req')}] {must_short}")
+    print("")
     for t in tracks:
         if t == "b":
             out_label = candidates_dir / "challenger_b/SKILL.md"
@@ -3236,6 +3259,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
             lines.append(f"- `{w_name}`: {w_hh['summary']}")
     briefing_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\n브리핑을 저장했다: {briefing_path}")
+    _auto_refresh_dashboard()
     return 0
 
 
@@ -3417,6 +3441,15 @@ def _parse_critic_report(path: Path) -> dict[str, Any]:
         "sections": sections,
         "raw_md": raw_text[:16000],
     }
+
+
+def _auto_refresh_dashboard() -> None:
+    """Silently refresh reports/dashboard.html after arena/walk runs."""
+    try:
+        ns = argparse.Namespace(name="", output="", open=False, serve=False, port=0)
+        cmd_view(ns)
+    except Exception:
+        pass
 
 
 def cmd_view(args: argparse.Namespace) -> int:
@@ -3736,6 +3769,23 @@ def cmd_view(args: argparse.Namespace) -> int:
     initial_asset = (args.name or "").strip()
     out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "dashboard.html")
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # Attach relative URL for artifacts stored under out_path.parent (enables iframe preview via --serve)
+    base_dir = out_path.parent.resolve()
+    for rep in reports:
+        for d in rep.get("details") or []:
+            if not isinstance(d, dict) or not isinstance(d.get("artifacts"), dict):
+                continue
+            for _aname, rec in d["artifacts"].items():
+                if not isinstance(rec, dict) or not rec.get("path"):
+                    continue
+                try:
+                    ap = Path(str(rec["path"])).expanduser().resolve()
+                    if ap.is_file() and ap.is_relative_to(base_dir):
+                        rec["rel_url"] = ap.relative_to(base_dir).as_posix()
+                except (OSError, ValueError):
+                    pass
+
+    lazy_runs_dir = None if args.output else (base_dir / "runs")
     out_path.write_text(
         build_dashboard_html(
             reports,
@@ -3743,6 +3793,7 @@ def cmd_view(args: argparse.Namespace) -> int:
             assets=assets,
             initial_asset=initial_asset,
             walker_script=str(Path(__file__).resolve()),
+            lazy_runs_dir=lazy_runs_dir,
         ),
         encoding="utf-8",
     )
@@ -3750,7 +3801,9 @@ def cmd_view(args: argparse.Namespace) -> int:
     print(
         f"대시보드를 생성했다: {out_path} (자산 {len(assets)}개, 리포트 {len(reports)}개)"
     )
-    if args.open:
+    if getattr(args, "serve", False):
+        serve_dashboard(out_path, port=int(getattr(args, "port", 0) or 0))
+    elif args.open:
         webbrowser.open(out_path.as_uri())
         print("기본 브라우저로 열었다.")
     return 0
@@ -4237,9 +4290,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_walk.add_argument("--dry-run", action="store_true", help="실행하지 않고 변경 감지 결과만 보여 준다")
     p_walk.set_defaults(func=cmd_walk)
 
-    p_view = sub.add_parser("view", help="Arena 결과를 단일 HTML 대시보드로 만든다")
+    p_view = sub.add_parser("view", help="Arena 결과를 경량 HTML 대시보드로 만든다")
     p_view.add_argument("name", nargs="?", default="", help="특정 자산만 볼 때 자산 이름")
     p_view.add_argument("--open", action="store_true", help="생성한 대시보드를 기본 브라우저로 연다")
+    p_view.add_argument("--serve", action="store_true", help="로컬 HTTP 서버로 열어 Lazy JSON과 iframe 프리뷰를 활성화한다")
+    p_view.add_argument("--port", type=int, default=0, help="--serve 포트 (기본 0: 자동 할당)")
     p_view.add_argument("--output", default="", help="출력 HTML 파일 경로")
     p_view.set_defaults(func=cmd_view)
 
