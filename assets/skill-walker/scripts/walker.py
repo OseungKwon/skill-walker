@@ -1341,6 +1341,16 @@ def _build_cli_recommendation(
     run_meta: dict[str, Any],
 ) -> dict[str, Any]:
     by_id = {s["id"]: s for s in summaries}
+    if "champion" not in by_id or "bare" not in by_id:
+        primary = max(summaries, key=lambda s: (s["avg_score"], -s["prompt_chars"])) if summaries else None
+        return {
+            "action": "PARTIAL",
+            "target": primary["id"] if primary else "",
+            "headline": f"부분 평가 완료 ({', '.join(s['id'] for s in summaries)})",
+            "rationale": "champion/bare 비교가 포함되지 않아 진단 전용 부분 결과입니다.",
+            "next_step": "전체 비교·승격 검토 시 champion, bare를 함께 실행하세요.",
+            "metrics": {},
+        }
     champ = by_id["champion"]
     bare = by_id["bare"]
     challengers = [s for s in summaries if s["id"].startswith("challenger_")]
@@ -3997,15 +4007,19 @@ def cmd_view(args: argparse.Namespace) -> int:
                 except (OSError, ValueError):
                     pass
 
-    latest_walk_path = max((REPORTS_DIR / "history" / "walk").glob("*.json"), default=None)
-    latest_walk = _load_json_state(latest_walk_path) if latest_walk_path else {}
+    walks = [
+        record for path in sorted((REPORTS_DIR / "history" / "walk").glob("*.json"), reverse=True)[:30]
+        if (record := _load_json_state(path))
+    ]
+    radar = _load_json_state(RADAR_STATE_PATH)
+    latest_radar = {key: radar.get(key) for key in ("last_radar_at", "last_pattern_file", "cli")}
     promotions = [
         event for path in sorted((REPORTS_DIR / "history" / "promotion").glob("*.json"))
         if (event := _load_json_state(path))
     ]
     html = build_dashboard_html(
         reports, HOME_DIR, assets=assets, initial_asset=initial_asset,
-        walker_script=str(Path(__file__).resolve()), latest_walk=latest_walk, promotions=promotions,
+        walker_script=str(Path(__file__).resolve()), walks=walks, radar=latest_radar, promotions=promotions,
     )
     out_path.write_text(html, encoding="utf-8")
 
