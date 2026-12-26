@@ -4,9 +4,20 @@ default_engine: cli
 default_cli: antigravity
 default_model: ""  # optional override passed to CLI (e.g. gemini-3-flash, gpt-5)
 default_effort: ""  # optional reasoning effort (none|low|medium|high|xhigh|max)
+default_jobs: 8
 default_provider: openai:gpt-4.1
 bare_model: openai:gpt-4.1
 stale_days: 14
+
+cache:
+  enabled: true
+  ttl_days: 14
+
+judge:
+  cli: ""         # optional separate judge CLI (empty = generator CLI)
+  model: ""       # optional lighter judge model
+  effort: low     # none|low|medium|high
+  batch_size: 4   # 1 disables Batch Judge
 
 budget:
   max_tokens_per_eval: 4000
