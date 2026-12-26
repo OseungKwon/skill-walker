@@ -300,6 +300,48 @@ def cmd_list(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _holdout_health(asset_dir: Path, stale_days: int = 30) -> dict[str, Any]:
+    """Inspect holdout.yaml metadata only (existence, mtime, case id count)."""
+    holdout_path = asset_dir / "evals" / "holdout.yaml"
+    if not holdout_path.is_file():
+        return {
+            "exists": False,
+            "count": 0,
+            "mtime_date": "",
+            "age_days": None,
+            "status": "missing",
+            "summary": "없음 [미등록]",
+        }
+    mtime_date_obj = dt.date.fromtimestamp(holdout_path.stat().st_mtime)
+    mtime_date = mtime_date_obj.isoformat()
+    age_days = max(0, (dt.date.today() - mtime_date_obj).days)
+    count = 0
+    for line in holdout_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if re.match(r"^\s*-\s+id\s*:", line):
+            count += 1
+    if count == 0:
+        status = "empty"
+        summary = "0건 [공백]"
+    elif count < 3:
+        status = "thin"
+        age_part = f"{age_days}d [정체]" if age_days > stale_days else f"{age_days}d"
+        summary = f"{count}건 [부족] ({age_part})"
+    elif age_days > stale_days:
+        status = "stale"
+        summary = f"{count}건 ({age_days}d [정체])"
+    else:
+        status = "ok"
+        summary = f"{count}건 ({age_days}d)"
+    return {
+        "exists": True,
+        "count": count,
+        "mtime_date": mtime_date,
+        "age_days": age_days,
+        "status": status,
+        "summary": summary,
+    }
+
+
 def cmd_status(_args: argparse.Namespace) -> int:
     assets = iter_assets()
     patterns = (
@@ -315,6 +357,7 @@ def cmd_status(_args: argparse.Namespace) -> int:
         else []
     )
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    holdout_stale_days = int(cfg.get("holdout_stale_days", 30) or 30)
 
     print("skill-walker 상태 — don't sleep. use skill-walker.")
     print(f"  엔진 레포      : {ROOT_DIR}")
@@ -323,7 +366,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
     print(f"  자산           : {len(assets)}개")
     for asset_dir in assets:
         meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
-        print(f"    - {asset_dir.name} ({meta.get('kind', 'unknown')})")
+        hh = _holdout_health(asset_dir, holdout_stale_days)
+        print(f"    - {asset_dir.name} ({meta.get('kind', 'unknown')}) — holdout: {hh['summary']}")
     print(f"  패턴 카드      : {len(patterns)}개")
     for pat in patterns:
         print(f"    - {pat.name}")
@@ -2189,6 +2233,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         else "없음 (의도 표류를 막으려면 meta.yaml에 north_star를 추가한다)"
     )
 
+    champion_is_package = (champion_path.parent / MANIFEST).is_file()
     print(f"진화: {args.name} (종류={meta.get('kind', 'unknown')}, Track={','.join(t.upper() for t in tracks)}, cli={cli_name})")
     print(f"  meta.yaml    : {meta_path}")
     print(f"  north_star   : {north_star_status}")
@@ -2197,39 +2242,86 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     print("  holdout.yaml : 제외 (진화 에이전트 열람 금지)")
     print(f"  패턴 카드    : {latest_radar_path.name if latest_radar_path else '없음'}")
     for t in tracks:
-        print(f"  출력 [{t.upper()}]     : {candidates_dir / ('challenger_b/SKILL.md' if t == 'b' else 'challenger_a.md')}")
+        if t == "b":
+            out_label = candidates_dir / "challenger_b/SKILL.md"
+        elif champion_is_package:
+            out_label = candidates_dir / "challenger_a/SKILL.md"
+        else:
+            out_label = candidates_dir / "challenger_a.md"
+        print(f"  출력 [{t.upper()}]     : {out_label}")
 
     if args.dry_run:
         print("\n[dry-run] 진화 계획만 확인했고 후보는 만들지 않았다.")
         return 0
 
     candidates_dir.mkdir(parents=True, exist_ok=True)
+    if "a" in tracks and champion_is_package and (candidates_dir / "challenger_a").exists():
+        raise ValueError("Package candidate already exists; archive it before regenerating")
     if "b" in tracks and (candidates_dir / "challenger_b").exists():
         raise ValueError("Package candidate already exists; archive it before regenerating")
     if "a" in tracks:
-        champion_text = champion_path.read_text(encoding="utf-8")
-        prompt_a = (
-            "너는 skill-walker의 Track A(점진 개선) 에이전트다.\n"
-            "아래 Champion(현재 운영 버전), meta.yaml, dev.yaml, 최신 Radar 패턴 카드를 바탕으로 더 정확하고 간결한 개선본을 작성해라.\n"
-            "규칙:\n"
-            "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
-            "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
-            "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
-            "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
-            "- 설명 문구 없이 바로 실행에 쓸 수 있는 최종 마크다운 본문만 출력한다.\n\n"
-            f"{contract_context}\n\n"
-            f"## meta.yaml\n```yaml\n{meta_text}\n```\n\n"
-            f"## dev.yaml\n```yaml\n{dev_text}\n```\n\n"
-            f"## 최신 패턴 카드\n{radar_text}\n\n"
-            f"## Champion ({champion_path.name})\n{champion_text}\n"
-        )
-        print("  challenger_a.md 생성 중 (Track A: 점진 개선)...", flush=True)
-        out_a, elapsed_a, _ = _run_cli_prompt(
-            cli_name, prompt_a, timeout=180, isolated=True, model=model
-        )
-        path_a = candidates_dir / "challenger_a.md"
-        path_a.write_text(out_a + "\n", encoding="utf-8")
-        print(f"    -> 저장: {path_a} ({len(out_a)}자, {elapsed_a:.1f}s)", flush=True)
+        if champion_is_package:
+            champ_bundle = bundle_files(champion_path)
+            bundle_sections = [
+                f"### {rel_name}\n{content.decode('utf-8')}"
+                for rel_name, content in sorted(champ_bundle.items())
+                if rel_name != MANIFEST
+            ]
+            champion_block = "\n\n".join(bundle_sections)
+            prompt_a = (
+                "너는 skill-walker의 Track A(점진 개선) 에이전트다.\n"
+                "아래 Champion 멀티파일 패키지(현재 운영 버전), meta.yaml, dev.yaml, 최신 Radar 패턴 카드를 바탕으로 더 정확하고 간결한 개선본 패키지를 작성해라.\n"
+                "규칙:\n"
+                "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
+                "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
+                "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
+                "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
+                "- 출력은 마크다운 펜스 없이 JSON 객체만: "
+                '{"schema_version":1,"files":{"SKILL.md":"실행 지침","scripts/example.py":"필요한 실제 코드"}}. '
+                "files에는 SKILL.md와 필요한 scripts/, references/ 파일만 포함한다.\n\n"
+                f"{contract_context}\n\n"
+                f"## meta.yaml\n```yaml\n{meta_text}\n```\n\n"
+                f"## dev.yaml\n```yaml\n{dev_text}\n```\n\n"
+                f"## 최신 패턴 카드\n{radar_text}\n\n"
+                f"## Champion Package ({champion_path.parent.name})\n{champion_block}\n"
+            )
+            print("  challenger_a/ 패키지 생성 중 (Track A: 점진 개선)...", flush=True)
+            out_a, elapsed_a, _ = _run_cli_prompt(
+                cli_name, prompt_a, timeout=180, isolated=True, model=model
+            )
+            destination_a = candidates_dir / "challenger_a"
+            if destination_a.exists():
+                raise ValueError("Package candidate already exists; archive it before regenerating")
+            with tempfile.TemporaryDirectory(dir=candidates_dir) as staging:
+                generated = Path(staging) / "bundle"
+                write_generated_bundle(out_a, generated)
+                generated.rename(destination_a)
+            path_a = destination_a / "SKILL.md"
+            print(f"    -> 저장: {path_a} ({len(out_a)}자, {elapsed_a:.1f}s)", flush=True)
+        else:
+            champion_text = champion_path.read_text(encoding="utf-8")
+            prompt_a = (
+                "너는 skill-walker의 Track A(점진 개선) 에이전트다.\n"
+                "아래 Champion(현재 운영 버전), meta.yaml, dev.yaml, 최신 Radar 패턴 카드를 바탕으로 더 정확하고 간결한 개선본을 작성해라.\n"
+                "규칙:\n"
+                "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
+                "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
+                "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
+                "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
+                "- 설명 문구 없이 바로 실행에 쓸 수 있는 최종 마크다운 본문만 출력한다.\n\n"
+                f"{contract_context}\n\n"
+                f"## meta.yaml\n```yaml\n{meta_text}\n```\n\n"
+                f"## dev.yaml\n```yaml\n{dev_text}\n```\n\n"
+                f"## 최신 패턴 카드\n{radar_text}\n\n"
+                f"## Champion ({champion_path.name})\n{champion_text}\n"
+            )
+            print("  challenger_a.md 생성 중 (Track A: 점진 개선)...", flush=True)
+            out_a, elapsed_a, _ = _run_cli_prompt(
+                cli_name, prompt_a, timeout=180, isolated=True, model=model
+            )
+            path_a = candidates_dir / "challenger_a.md"
+            path_a.write_text(out_a + "\n", encoding="utf-8")
+            print(f"    -> 저장: {path_a} ({len(out_a)}자, {elapsed_a:.1f}s)", flush=True)
 
     if "b" in tracks:
         # Clean-slate: Champion text is intentionally omitted!
@@ -2518,6 +2610,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)
+    holdout_stale_days = int(cfg.get("holdout_stale_days", 30) or 30)
     assets = iter_assets()
     if not assets:
         print(f"등록된 자산이 없다 ({ASSETS_DIR}).")
@@ -2529,6 +2622,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
     latest_radar_mtime = latest_radar_path.stat().st_mtime if latest_radar_path else 0.0
 
     plan: list[tuple[Path, dict[str, Any], list[str], str, str]] = []
+    holdout_warnings: list[tuple[str, dict[str, Any]]] = []
     rows: list[list[str]] = []
     for asset_dir in assets:
         meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
@@ -2540,6 +2634,9 @@ def cmd_walk(args: argparse.Namespace) -> int:
             stale_days,
             args.all,
         )
+        hh = _holdout_health(asset_dir, holdout_stale_days)
+        if hh["status"] in ("missing", "empty", "thin", "stale"):
+            holdout_warnings.append((asset_dir.name, hh))
         is_dirty = bool(reasons)
         plan.append((asset_dir, meta, reasons, src_hash, dev_hash))
         rows.append(
@@ -2547,13 +2644,14 @@ def cmd_walk(args: argparse.Namespace) -> int:
                 asset_dir.name,
                 str(meta.get("kind", "unknown")),
                 "대상" if is_dirty else "-",
+                hh["summary"],
                 ", ".join(reasons) if reasons else "변경 없음",
             ]
         )
 
     dirty_items = [item for item in plan if item[2]]
     print(f"순회: 홈={HOME_DIR} (cli={cli_name}, stale_days={stale_days}, 방식={'전체' if args.all else '변경 감지'})")
-    _print_table(["자산", "종류", "순회", "사유"], rows)
+    _print_table(["자산", "종류", "순회", "holdout", "사유"], rows)
     print(f"\n순회 대상: {len(dirty_items)} / {len(plan)}개")
 
     if args.dry_run:
@@ -2636,6 +2734,14 @@ def cmd_walk(args: argparse.Namespace) -> int:
         )
     if not briefing_rows:
         lines.append("| (없음) | 변경 없음 | - | - |")
+    if holdout_warnings:
+        lines.extend([
+            "",
+            f"## holdout 건강도 경고 (기준: {holdout_stale_days}일 / 최소 3건)",
+            "",
+        ])
+        for w_name, w_hh in holdout_warnings:
+            lines.append(f"- `{w_name}`: {w_hh['summary']}")
     briefing_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\n브리핑을 저장했다: {briefing_path}")
     return 0

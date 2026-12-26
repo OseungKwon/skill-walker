@@ -1,9 +1,13 @@
 """Tests for v0.4 features: contract --init, verify, capture --from-trace, dashboard P0 gates."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -199,6 +203,129 @@ class V04Tests(unittest.TestCase):
         self.assertIn("promotion_gates", html)
         self.assertIn("budget_verified", html)
         self.assertIn("abcdef1234567890", html)
+
+    def test_holdout_health_status_and_walk_do_not_leak_contents(self) -> None:
+        # missing
+        hh_missing = walker._holdout_health(self.asset)
+        self.assertEqual(hh_missing["status"], "missing")
+        self.assertEqual(hh_missing["summary"], "없음 [미등록]")
+
+        # empty
+        holdout = self.asset / "evals" / "holdout.yaml"
+        holdout.write_text("# empty\n", encoding="utf-8")
+        hh_empty = walker._holdout_health(self.asset)
+        self.assertEqual(hh_empty["status"], "empty")
+        self.assertEqual(hh_empty["summary"], "0건 [공백]")
+
+        # thin (2 cases) with secret payload that must NEVER appear in status/walk output
+        secret = "TOP_SECRET_HOLDOUT_STRING_XYZ"
+        holdout.write_text(
+            f'- id: h-001\n  input: "{secret}"\n'
+            '- id: h-002\n  input: "second"\n',
+            encoding="utf-8",
+        )
+        hh_thin = walker._holdout_health(self.asset)
+        self.assertEqual(hh_thin["status"], "thin")
+        self.assertIn("2건 [부족]", hh_thin["summary"])
+
+        # stale (3 cases, mtime 45 days ago)
+        holdout.write_text(
+            f'- id: h-001\n  input: "{secret}"\n'
+            '- id: h-002\n  input: "second"\n'
+            '- id: h-003\n  input: "third"\n',
+            encoding="utf-8",
+        )
+        old_ts = time.time() - 45 * 86400
+        os.utime(holdout, (old_ts, old_ts))
+        hh_stale = walker._holdout_health(self.asset, stale_days=30)
+        self.assertEqual(hh_stale["status"], "stale")
+        self.assertIn("3건 (45d [정체])", hh_stale["summary"])
+
+        # status & walk --dry-run display metadata without leaking holdout contents
+        buf_status = io.StringIO()
+        with contextlib.redirect_stdout(buf_status):
+            rc_s = walker.main(["--home", str(self.home), "status"])
+        self.assertEqual(rc_s, 0)
+        self.assertIn("holdout: 3건 (45d [정체])", buf_status.getvalue())
+        self.assertNotIn(secret, buf_status.getvalue())
+
+        buf_walk = io.StringIO()
+        with contextlib.redirect_stdout(buf_walk):
+            rc_w = walker.main(["--home", str(self.home), "walk", "--dry-run"])
+        self.assertEqual(rc_w, 0)
+        self.assertIn("holdout", buf_walk.getvalue())
+        self.assertIn("3건 (45d [정체])", buf_walk.getvalue())
+        self.assertNotIn(secret, buf_walk.getvalue())
+
+        # ok (3 cases, fresh mtime)
+        now_ts = time.time()
+        os.utime(holdout, (now_ts, now_ts))
+        hh_ok = walker._holdout_health(self.asset, stale_days=30)
+        self.assertEqual(hh_ok["status"], "ok")
+        self.assertEqual(hh_ok["summary"], "3건 (0d)")
+
+    def test_evolve_track_a_package_and_single_file(self) -> None:
+        self._approve_contract()
+        # 1. Single-file Champion still writes challenger_a.md
+        with mock.patch.object(walker, "_run_cli_prompt", return_value=("# Improved Single\n", 0.2, {})):
+            rc_single = walker.main(["--home", str(self.home), "evolve", "demo", "--tracks", "a", "--cli", "codex"])
+        self.assertEqual(rc_single, 0)
+        self.assertTrue((self.asset / "candidates" / "challenger_a.md").is_file())
+        self.assertFalse((self.asset / "candidates" / "challenger_a").exists())
+
+        # 2. Multi-file package Champion writes candidates/challenger_a/ with manifest
+        pkg_home = Path(tempfile.mkdtemp(dir=self.home))
+        pkg_asset = pkg_home / "assets" / "pkgdemo"
+        (pkg_asset / "evals").mkdir(parents=True)
+        (pkg_asset / "scripts").mkdir(parents=True)
+        (pkg_asset / "references").mkdir(parents=True)
+        (pkg_home / "walker.yaml").write_text("default_cli: codex\n", encoding="utf-8")
+        (pkg_asset / "SKILL.md").write_text("# Pkg Demo\nRun scripts/helper.py\n", encoding="utf-8")
+        (pkg_asset / "scripts" / "helper.py").write_text("print('ok')\n", encoding="utf-8")
+        (pkg_asset / "walker-package.json").write_text(
+            json.dumps({"schema_version": 1, "files": ["SKILL.md", "scripts/helper.py"]}, indent=2),
+            encoding="utf-8",
+        )
+        (pkg_asset / "meta.yaml").write_text(
+            'name: pkgdemo\nkind: skill\nentry_file: SKILL.md\nnorth_star: "Deterministic helper"\n',
+            encoding="utf-8",
+        )
+        (pkg_asset / "evals" / "dev.yaml").write_text(
+            '- id: dev-001\n  input: "run"\n  expected: "prints ok"\n',
+            encoding="utf-8",
+        )
+        walker.main(["--home", str(pkg_home), "contract", "pkgdemo", "--init"])
+        req_p = pkg_asset / "requirements.json"
+        req_d = json.loads(req_p.read_text(encoding="utf-8"))
+        req_d["approved"] = True
+        req_d["approved_by"] = "tester"
+        req_p.write_text(json.dumps(req_d, indent=2), encoding="utf-8")
+
+        bundle_reply = json.dumps({
+            "schema_version": 1,
+            "files": {
+                "SKILL.md": "# Pkg Demo v2\nRun scripts/helper.py\n",
+                "scripts/helper.py": "print('ok v2')\n",
+            },
+        })
+        captured_prompts: list[str] = []
+
+        def fake_cli(_cli: str, prompt: str, **_kw: object):
+            captured_prompts.append(prompt)
+            return bundle_reply, 0.3, {}
+
+        with mock.patch.object(walker, "_run_cli_prompt", side_effect=fake_cli):
+            rc_pkg = walker.main(["--home", str(pkg_home), "evolve", "pkgdemo", "--tracks", "a", "--cli", "codex"])
+        self.assertEqual(rc_pkg, 0)
+        self.assertIn("scripts/helper.py", captured_prompts[0])
+        cand_dir = pkg_asset / "candidates" / "challenger_a"
+        self.assertTrue((cand_dir / "SKILL.md").is_file())
+        self.assertTrue((cand_dir / "scripts" / "helper.py").is_file())
+        self.assertTrue((cand_dir / "walker-package.json").is_file())
+
+        # Refuses overwrite when challenger_a/ package already exists
+        with self.assertRaises(ValueError):
+            walker.main(["--home", str(pkg_home), "evolve", "pkgdemo", "--tracks", "a", "--cli", "codex"])
 
 
 if __name__ == "__main__":

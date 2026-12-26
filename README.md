@@ -51,6 +51,12 @@ AI 모델이 빠르게 발전할수록 사람이 수동으로 다듬어 둔 프�
 
 ## 빠른 시작
 
+### 일상 운영 루프 (3줄 요약)
+
+1. 실패 로그가 생기면 `capture --from-trace`로 `dev.yaml`에 편입하고, `walk`로 변경/노후 자산만 순회한다.
+2. 후보 생성 후 `verify --from-arena`로 실제 산출물 증거를 검증 기록에 묶는다.
+3. `view --open`에서 점수·동일 예산·계약 게이트·Diff를 한 화면에 확인한 뒤 `promote --apply`로 승격한다.
+
 Python 3.10+ 표준 라이브러리만 사용하며 별도 `pip install`이 필요 없다. `assets/skill-walker/` 폴더 자체가 CLI(`scripts/walker.py`)와 기본 템플릿(`templates/`)을 내장한 **단독 배포 가능(마켓플레이스 호환) 패키지**이며, 레포 루트의 `scripts/walker.py`는 이 번들로 전달하는 얇은 shim이다.
 
 ```bash
@@ -74,6 +80,13 @@ python3 scripts/walker.py capture commit-message \
   --input "문서 README만 수정한 diff" \
   --expected "docs가 아니라 chore 타입을 사용하고 마침표 없는 한국어 제목 생성" \
   --reason "타입 규칙 누락 방지"
+
+# 실패 트레이스(평문/JSON/JSONL)에서 dev 평가 케이스 초안 추출
+python3 scripts/walker.py capture commit-message --from-trace fail.log --split dev --dry-run
+
+# 계약 초안(미승인) 생성 및 독립 리뷰어 검증 기록 작성
+python3 scripts/walker.py contract commit-message --init
+python3 scripts/walker.py verify commit-message challenger_b --from-arena --cli antigravity
 
 # 레이더로 최신 방법론 조사 및 패턴 카드 갱신
 python3 scripts/walker.py radar --dry-run
@@ -117,12 +130,24 @@ python3 scripts/walker.py view writing --open
 
 ## 후보(Challenger) 배치 규칙
 
-자산 디렉터리 아래 `candidates/` 폴더에 파일을 두면 `arena` 명령이 자동으로 감지해 평가 대상에 포함한다.
+자산 디렉터리 아래 `candidates/` 폴더에 파일 또는 패키지 디렉터리를 두면 `arena` 명령이 자동으로 감지해 평가 대상에 포함한다.
 
-- `assets/<name>/candidates/challenger_a.md` — Track A(점진 개선) 후보
-- `assets/<name>/candidates/challenger_b.md` — Track B(제로베이스 재설계) 후보
+- `assets/<name>/candidates/challenger_a.md` — Track A(점진 개선) 단일 파일 후보
+- `assets/<name>/candidates/challenger_a/` — Track A(점진 개선) 멀티파일 패키지 후보 (Champion에 `walker-package.json`이 있을 때)
+- `assets/<name>/candidates/challenger_b/` — Track B(제로베이스 재설계) 멀티파일 패키지 후보 (`SKILL.md`, `scripts/`, `references/`, `walker-package.json`)
 
 `bare` 대조군은 항상 자동으로 포함된다.
+
+## Arena 실행 계약 (P0)
+
+- **격리 실행**: Bare·Champion·후보·judge는 모두 임시 작업 디렉터리와 인증 파일만 연결한 환경에서 실행한다. 사용자 설정·플러그인·기존 스킬 디렉터리는 연결하지 않는다.
+- **동일 예산 검증**: `meta.yaml`의 `budget`(기본: `timeout_sec: 120`, `max_input_tokens: 32000`, `max_output_tokens: 4096`, `max_tool_calls: 8`, `max_model_calls: 1`, `max_output_bytes: 262144`)을 후보별로 강제하며, 추정치·미계측 카운터·예산 초과 시 `budget_verified: false`로 승격을 차단한다.
+- **독립 채점**: judge는 매번 별도 격리 프로세스에서 실행하며 `walker.yaml`의 `judge_cli`·`judge_model`로 생성 모델과 분리할 수 있다. `match: exact` 케이스는 LLM 채점 없이 결정론적으로 비교한다.
+- **패키지 해시 & 산출물 증거**: 멀티파일 패키지는 `walker-package.json`에 선언된 파일 전체를 해시로 묶어 평가·diff·롤백 승격한다. 실제 생성 산출물은 `reports/artifacts/`에 해시와 함께 보관되며, 독립 검토자가 이를 근거로 `verification/<candidate>.json`을 작성한다.
+
+## 운영 원칙 (자산 분리)
+
+거대한 멀티스텝 에이전트를 통째로 진화시키기보다, 핵심 단계별 소형 자산으로 쪼개 `assets/`에 등록하는 쪽이 평가·압축·교체·대수면 판정에 유리하다.
 
 
 ## 필수 요구사항 계약과 승격 게이트 (v0.3)
