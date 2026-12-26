@@ -1,7 +1,7 @@
 # Dogfooding manifest: skill-walker evaluates and evolves itself
 name: skill-walker
 kind: harness
-description: "스킬·하네스·룰·에이전트의 노후화를 점검하고 대수면 대조·점진 개선·패러다임 전환 후보를 제안하는 메타 하네스"
+description: "스킬·하네스·룰·에이전트의 노후화를 점검하고 Bare 대조·점진 개선·제로베이스 재설계·설계 진단 후보를 제안하는 메타 하네스"
 source_path: "assets/skill-walker/SKILL.md"
 entry_file: SKILL.md
 owner: personal

@@ -25,7 +25,6 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 from dataclasses import asdict
-from accounting import decode_stream
 from budgets import Budget
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
 from packages import MANIFEST, bundle_files, write_generated_bundle, install_bundle
@@ -578,7 +577,7 @@ def _run_cli_prompt(
             return text, elapsed, usage
 
         if cli_name == "claude":
-            cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
+            cmd = ["claude", "-p", "--output-format", "json"]
             if isolated:
                 cmd.extend(["--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"])
                 if not evaluation:
@@ -601,15 +600,10 @@ def _run_cli_prompt(
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"claude failed (exit {proc.returncode}): {err}")
             raw_out = proc.stdout.strip()
-            streamed = decode_stream(raw_out)
-            parsed = streamed[0] if streamed else _extract_json_object(raw_out)
+            parsed = _extract_json_object(raw_out)
             if parsed is not None:
-                if parsed.get("is_error") is True:
-                    raise RuntimeError("CLI returned an error result")
                 text = str(parsed.get("result") or parsed.get("text") or raw_out).strip()
                 usage = _extract_usage_dict(parsed, prompt, text)
-                if streamed:
-                    usage.update(streamed[1])
                 return finish(text, elapsed, usage)
             return finish(raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out))
 
@@ -704,7 +698,7 @@ def _run_cli_prompt(
                 "agy",
                 "--disable-slash-commands",
                 "--output-format",
-                "stream-json",
+                "json",
             ]
             if model:
                 cmd.extend(["--model", model])
@@ -728,11 +722,8 @@ def _run_cli_prompt(
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
             raw_out = proc.stdout.strip()
-            streamed = decode_stream(raw_out)
-            parsed = streamed[0] if streamed else _extract_json_object(raw_out)
+            parsed = _extract_json_object(raw_out)
             if parsed is not None:
-                if parsed.get("is_error") is True:
-                    raise RuntimeError("CLI returned an error result")
                 text = str(
                     parsed.get("result")
                     or parsed.get("response")
@@ -742,8 +733,6 @@ def _run_cli_prompt(
                     or raw_out
                 ).strip()
                 usage = _extract_usage_dict(parsed, prompt, text)
-                if streamed:
-                    usage.update(streamed[1])
                 return finish(text, elapsed, usage)
             return finish(raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out))
 
@@ -924,55 +913,55 @@ def _build_cli_recommendation(
         if promotion.startswith("PROMOTE "):
             action = "PROMOTE"
             target = best["id"]
-            headline = f"`{best['id']}` 승격을 추천합니다."
+            headline = f"`{best['id']}` 승격을 추천한다."
             rationale = (
-                f"`champion` 대비 점수가 **{score_diff:+.1f}점**({best['avg_score']:.1f} vs {champ['avg_score']:.1f}), "
-                f"규칙 크기가 **{size_pct}**({best['prompt_chars']} vs {champ['prompt_chars']} chars), "
-                f"평균 응답 속도가 **{lat_pct}**({best['avg_latency']:.1f}s vs {champ['avg_latency']:.1f}s), "
-                f"추정 비용이 **{cost_pct}**({best_cost} vs {champ_cost}) 변화해 승격 기준을 충족했습니다."
+                f"Champion 대비 점수가 **{score_diff:+.1f}점**({best['avg_score']:.1f} vs {champ['avg_score']:.1f}), "
+                f"규칙 길이가 **{size_pct}**({best['prompt_chars']} vs {champ['prompt_chars']}자), "
+                f"평균 지연 시간이 **{lat_pct}**({best['avg_latency']:.1f}s vs {champ['avg_latency']:.1f}s), "
+                f"추정 비용이 **{cost_pct}**({best_cost} vs {champ_cost}) 변화해 승격 기준을 충족했다."
             )
-            next_step = f"`python3 scripts/walker.py promote {asset_name} {best['id']}` 로 diff 확인 후 `--apply` 적용"
+            next_step = f"`{WALKER_CMD} promote {asset_name} {best['id']}`로 변경 내역을 확인한 뒤 `--apply`를 적용한다."
         elif promotion.startswith("REVIEW "):
             action = "REVIEW"
             target = best["id"]
-            headline = f"`{best['id']}`는 즉시 승격 대신 수동 검토(REVIEW)를 추천합니다."
+            headline = f"`{best['id']}`는 즉시 승격 대신 수동 검토(REVIEW)를 추천한다."
             rationale = (
-                f"품질·크기 조건은 충족({best['avg_score']:.1f} vs {champ['avg_score']:.1f}점, 규칙 {size_pct})했으나, "
-                f"평균 응답 속도가 `champion` 대비 **{lat_pct}**({best['avg_latency']:.1f}s vs {champ['avg_latency']:.1f}s) "
-                f"느려져 속도 회귀 게이트(+35%)에 걸렸습니다."
+                f"품질·길이 조건은 충족({best['avg_score']:.1f} vs {champ['avg_score']:.1f}점, 규칙 길이 {size_pct})했으나, "
+                f"평균 지연 시간이 Champion 대비 **{lat_pct}**({best['avg_latency']:.1f}s vs {champ['avg_latency']:.1f}s) "
+                f"느려져 지연 시간 회귀 게이트(+35%)에 걸렸다."
             )
-            next_step = f"`python3 scripts/walker.py arena {asset_name} --split {split} --cli {cli_name} -j 1` 로 순차 재측정 권장"
+            next_step = f"`{WALKER_CMD} arena {asset_name} --split {split} --cli {cli_name} -j 1`로 순차 재측정을 실행한다."
         else:
             action = "KEEP"
             target = "champion"
             focus_summary = champ
-            headline = "현재 `champion` 유지를 추천합니다."
+            headline = "현재 Champion 유지를 추천한다."
             rationale = (
-                f"최고 도전자 `{best['id']}`({best['avg_score']:.1f}점, 규칙 {size_pct}, 속도 {lat_pct}, 비용 {cost_pct})가 "
-                f"승격 기준(점수 우위 또는 2점 이내 + 규칙 30% 이상 축소)을 넘지 못했습니다."
+                f"최고 후보 `{best['id']}`({best['avg_score']:.1f}점, 규칙 길이 {size_pct}, 지연 시간 {lat_pct}, 비용 {cost_pct})가 "
+                f"승격 기준(점수 우위 또는 2점 이내 + 규칙 길이 30% 이상 축소)을 넘지 못했다."
             )
-            next_step = f"추가 개선이 필요하면 `python3 scripts/walker.py critic {asset_name}` 로 구조 진단 실행"
+            next_step = f"구조 점검이 필요하면 `{WALKER_CMD} critic {asset_name}`으로 설계 진단을 실행한다."
     else:
         if verdict.startswith("SLEEP-TEST WARNING"):
             action = "COMPRESS_OR_REDESIGN"
             target = "champion"
-            headline = "`champion`의 압축 또는 재설계(`critic` / `evolve`)를 추천합니다."
+            headline = "Champion 압축 또는 재설계(`critic` / `evolve`)를 추천한다."
             rationale = (
-                f"스킬 없는 `bare`({bare['avg_score']:.1f}점)가 `champion`({champ['avg_score']:.1f}점)과 "
+                f"스킬 없는 Bare({bare['avg_score']:.1f}점)가 Champion({champ['avg_score']:.1f}점)과 "
                 f"**{abs(score_delta_bare):.1f}점** 이내로 근접(경고 기준: 5점 이내)해, "
-                f"현재 규칙({champ['prompt_chars']} chars)이 과잉 설계되었거나 모델 기본 능력에 따라잡혔을 가능성이 있습니다."
+                f"현재 규칙({champ['prompt_chars']}자)이 과잉 설계됐거나 모델 기본 능력에 따라잡혔을 수 있다."
             )
-            next_step = f"`python3 scripts/walker.py critic {asset_name}` 또는 `python3 scripts/walker.py evolve {asset_name} --run-arena`"
+            next_step = f"`{WALKER_CMD} critic {asset_name}` 또는 `{WALKER_CMD} evolve {asset_name} --run-arena`를 실행한다."
         else:
             action = "KEEP_EFFECTIVE"
             target = "champion"
-            headline = "현재 `champion` 유지를 추천합니다 (스킬 효과 유효)."
+            headline = "현재 Champion 유지를 추천한다 (스킬 유효)."
             rationale = (
-                f"스킬 없는 `bare`({bare['avg_score']:.1f}점, {bare['avg_latency']:.1f}s) 대비 "
-                f"`champion`({champ['avg_score']:.1f}점, {champ['avg_latency']:.1f}s)이 "
-                f"**{score_delta_bare:+.1f}점** 앞서 규칙의 실효성이 확인되었습니다."
+                f"스킬 없는 Bare({bare['avg_score']:.1f}점, {bare['avg_latency']:.1f}s) 대비 "
+                f"Champion({champ['avg_score']:.1f}점, {champ['avg_latency']:.1f}s)이 "
+                f"**{score_delta_bare:+.1f}점** 앞서 규칙의 실효성이 확인됐다."
             )
-            next_step = f"경량화·대안 탐색을 원하면 `python3 scripts/walker.py evolve {asset_name} --run-arena` 실행"
+            next_step = f"경량화·대안 탐색이 필요하면 `{WALKER_CMD} evolve {asset_name} --run-arena`를 실행한다."
 
     caveats: list[str] = []
     workers = int(run_meta.get("workers", 1))
@@ -981,29 +970,29 @@ def _build_cli_recommendation(
 
     if workers > 1:
         caveats.append(
-            f"**병렬 실행 속도 영향**: `workers={workers}`로 동시 실행되어 개별 Avg Latency에 호출 경합이 포함될 수 있습니다. "
-            f"속도 비교를 엄밀히 보려면 `-j 1` 순차 실행을 권장합니다."
+            f"**병렬 실행 지연 영향**: `workers={workers}`로 동시 실행되어 개별 평균 지연 시간에 호출 경합이 포함될 수 있다. "
+            f"지연 시간을 정밀하게 비교하려면 `-j 1`로 순차 실행한다."
         )
     if focus_summary["passed"] < focus_summary["total"]:
         caveats.append(
             f"**부분 통과 주의**: 추천 대상 `{focus_summary['id']}`는 평균 {focus_summary['avg_score']:.1f}점이지만 "
-            f"Pass Rate가 **{focus_summary['passed']}/{focus_summary['total']} ({focus_summary['pass_rate']:.0f}%)**입니다. "
-            f"아래 실패 케이스의 Reason을 반드시 확인하세요."
+            f"통과율이 **{focus_summary['passed']}/{focus_summary['total']} ({focus_summary['pass_rate']:.0f}%)**이다. "
+            f"아래 실패 케이스의 채점 사유를 확인한다."
         )
     if case_count < 3:
         caveats.append(
-            f"**소표본 주의**: 평가 케이스가 {case_count}건으로 적어 단일 케이스 변동이 평균 점수에 크게 영향을 줍니다."
+            f"**소표본 주의**: 평가 케이스가 {case_count}건으로 적어 단일 케이스 변동이 평균 점수에 크게 영향을 준다."
         )
     if error_count > 0:
         caveats.append(
-            f"**실행 오류 발생**: 평가 중 총 **{error_count}건**의 CLI 호출 오류가 발생해 0점 처리되었습니다."
+            f"**실행 오류 발생**: 평가 중 총 **{error_count}건**의 CLI 호출 오류가 발생해 0점 처리됐다."
         )
     if any(bool(s.get("cost_estimated", False)) for s in summaries):
         caveats.append(
-            "**추정 토큰 포함**: 일부 호출에서 CLI 토큰 사용량이 반환되지 않아 글자 수 기반 추정치(`~$`)가 포함되었습니다."
+            "**추정 토큰 포함**: 일부 호출에서 CLI 토큰 사용량이 반환되지 않아 글자 수 기반 추정치(`~$`)가 포함됐다."
         )
     caveats.append(
-        f"**채점기(Judge) 조건**: 생성과 동일한 백엔드(`{cli_name}` / `{resolved_model}`)가 채점을 수행했습니다."
+        f"**채점기 조건**: 생성과 동일한 백엔드(`{cli_name}` / `{resolved_model}`)가 채점을 수행했다."
     )
 
     return {
@@ -1046,7 +1035,7 @@ def _render_cli_report(
     any_estimated = any(bool(s.get("cost_estimated", False)) for s in summaries)
 
     lines = [
-        f"# skill-walker Arena Report: `{asset_name}` ({split})",
+        f"# skill-walker Arena 리포트: `{asset_name}` ({split})",
         "",
         "## 결론 및 추천",
         "",
@@ -1066,12 +1055,12 @@ def _render_cli_report(
                 lines.append(f"- {c}")
             lines.append("")
     else:
-        lines.append(f"- Sleep-Test Verdict: **{verdict}**")
+        lines.append(f"- 대수면 판정: **{verdict}**")
         if promotion:
             lines.append(f"- 승격 판정: **{promotion}**")
         lines.append("")
 
-    exec_mode = f"Parallel (`workers={workers}`)" if workers > 1 else "Sequential (`workers=1`)"
+    exec_mode = f"병렬 (`workers={workers}`)" if workers > 1 else "순차 (`workers=1`)"
     model_display = (
         f"`{resolved_model}` (요청: `{requested_model}`, 출처: `{model_source}`)"
         if resolved_model != requested_model
@@ -1087,16 +1076,16 @@ def _render_cli_report(
             "| :--- | :--- |",
             f"| 실행 시각 | `{generated_at}` |",
             f"| 대상 자산 | `{asset_name}` (`kind={asset_kind}`) |",
-            f"| 평가 데이터셋 | `{eval_path or split}` (`split={split}`, `{case_count} cases`, 총 `{total_jobs}`회 생성 + `{total_jobs}`회 채점) |",
+            f"| 평가셋 | `{eval_path or split}` (`split={split}`, `{case_count}건`, 생성 `{total_jobs}`회 + 채점 `{total_jobs}`회) |",
             f"| 실행 CLI / 모델 | `cli` (`{cli_name}`) · {model_display} |",
-            f"| 채점기 (Judge) | `{cli_name}` · `{resolved_model}` (LLM-as-a-Judge, 기본 Pass 기준 `>= 70점`) |",
-            f"| 실행 방식 / 총 소요 시간 | {exec_mode} · Wall time **{wall_time:.1f}s** (호출당 타임아웃 `{timeout_sec}s`, 오류 `{error_count}건`) |",
+            f"| 채점기 | `{cli_name}` · `{resolved_model}` (LLM 채점, 기본 통과 기준 `>= 70점`) |",
+            f"| 실행 방식 / 총 소요 시간 | {exec_mode} · 전체 **{wall_time:.1f}s** (호출당 타임아웃 `{timeout_sec}s`, 오류 `{error_count}건`) |",
             "| Bare 격리 방식 | 임시 빈 `HOME`/`CODEX_HOME` 격리 (전역 스킬·사용자 규칙 차단) |",
             f"| 비용 산정 기준 | {cost_basis} |",
-            "| Sleep-Test 경고 기준 | `Bare >= Champion - 5pt` 이면 과잉 설계/노후화 경고 |",
+            "| 대수면 경고 기준 | `Bare >= Champion - 5점`이면 과잉 설계·노후화 경고 |",
             "| 필수 승격 게이트 | 계약의 모든 항목과 실제 산출물 증거 PASS + holdout 전체 통과 + 현재 입력 해시 일치 |",
-            "| 승격(Promotion) 기준 | `Score > Champion` 또는 (`Score >= Champion - 2pt` 및 규칙 크기 `>= 30%` 축소) |",
-            "| 속도 회귀 게이트 | 평균 응답 시간이 Champion 대비 `+35%` 초과하면 승격 보류 |",
+            "| 승격 기준 | `점수 > Champion` 또는 (`점수 >= Champion - 2점` 및 규칙 길이 `>= 30%` 축소) |",
+            "| 지연 시간 회귀 게이트 | 평균 지연 시간이 Champion 대비 `+35%` 초과하면 승격 보류 |",
             "",
         ]
     )
@@ -1106,7 +1095,7 @@ def _render_cli_report(
             [
                 "### 평가 후보 목록",
                 "",
-                "| Candidate | Role | Rule Chars | Path |",
+                "| 후보 | 역할 | 규칙 길이(자) | 경로 |",
                 "| :--- | :--- | ---: | :--- |",
             ]
         )
@@ -1121,9 +1110,9 @@ def _render_cli_report(
 
     lines.extend(
         [
-            "## 요약 스코어카드 (Summary)",
+            "## 요약 점수표",
             "",
-            "| Candidate | Rule Chars | Avg Score | Δ vs Champion | Pass Rate | Avg Latency | Avg Tokens | Est Cost | Avg Chars |",
+            "| 후보 | 규칙 길이 | 평균 점수 | Champion 대비 | 통과율 | 평균 지연 | 평균 토큰 | 추정 비용 | 평균 출력 길이 |",
             "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -1132,18 +1121,18 @@ def _render_cli_report(
             float(s.get("total_cost_usd", 0.0)), bool(s.get("cost_estimated", False))
         )
         if champ and s["id"] != "champion":
-            delta_str = f"{s['avg_score'] - champ['avg_score']:+.1f}pt / {_fmt_pct_delta(s['avg_latency'], champ['avg_latency'])} lat"
+            delta_str = f"{s['avg_score'] - champ['avg_score']:+.1f}점 / 지연 {_fmt_pct_delta(s['avg_latency'], champ['avg_latency'])}"
         else:
-            delta_str = "baseline"
+            delta_str = "기준"
         lines.append(
             f"| `{s['id']}` | {s['prompt_chars']} | {s['avg_score']:.1f} | {delta_str} | {s['passed']}/{s['total']} ({s['pass_rate']:.0f}%) | {s['avg_latency']:.1f}s | {s.get('avg_tokens', 0):.0f} | {cost_str} | {s['avg_chars']:.0f} |"
         )
     lines.append("")
-    lines.append(f"- **Sleep-Test Verdict**: {verdict}")
+    lines.append(f"- **대수면 판정**: {verdict}")
     if promotion:
-        lines.append(f"- **Promotion Verdict**: {promotion}")
+        lines.append(f"- **승격 판정**: {promotion}")
 
-    lines.extend(["", "## 케이스별 상세 결과 (Per-Case Results)", ""])
+    lines.extend(["", "## 케이스별 상세 결과", ""])
     for d in details:
         mark = "PASS" if d["pass"] else "FAIL"
         usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
@@ -1155,12 +1144,12 @@ def _render_cli_report(
         lines.append(
             f"### `{d['candidate']}` × `{d['case_id']}` — **{d['score']}점 ({mark})**"
         )
-        lines.append(f"- **Reason**: {d['reason']}")
+        lines.append(f"- **채점 사유**: {d['reason']}")
         lines.append(
-            f"- **Metrics**: Latency `{d['latency']:.1f}s` · Tokens `{tot_tok}` (in `{in_tok}`, cached `{cached_tok}`, out `{out_tok}`) · Cost `{cost_str}` · Length `{d['chars']} chars`"
+            f"- **지표**: 지연 `{d['latency']:.1f}s` · 토큰 `{tot_tok}` (입력 `{in_tok}`, 캐시 `{cached_tok}`, 출력 `{out_tok}`) · 비용 `{cost_str}` · 출력 길이 `{d['chars']}자`"
         )
         if d.get("input"):
-            lines.append(f"- **Input**: {str(d['input']).strip().replace(chr(10), ' ')}")
+            lines.append(f"- **입력**: {str(d['input']).strip().replace(chr(10), ' ')}")
         lines.append("")
         lines.append("```text")
         lines.append(d["output"])
@@ -1306,7 +1295,7 @@ def _run_eval_jobs(
                 flush=True,
             )
     wall_time = time.monotonic() - wall_start
-    print(f"  Wall time: {wall_time:.1f}s", flush=True)
+    print(f"  전체 소요 시간: {wall_time:.1f}s", flush=True)
     failed = [r for r in results if r and r.get("error")]
     if failed and len(failed) == total:
         raise RuntimeError(f"평가 {total}건이 모두 실패했다. 첫 오류: {failed[0]['reason']}")
@@ -1363,9 +1352,9 @@ def _gate_recommendation(recommendation, gates):
     eligible = [cid for cid, gate in gates.items() if cid.startswith("challenger_") and gate["eligible"]]
     if not eligible:
         recommendation.update(action="BLOCKED", target="champion",
-                              headline="승격 보류: 필수 요구사항·증거·Arena 게이트를 모두 통과한 후보가 없습니다.",
-                              rationale="평균 점수와 압축률은 진단용입니다. 요구사항·증거·사용량 예산의 FAIL/UNVERIFIED 항목은 승격할 수 없습니다.",
-                              next_step="게이트 사유에서 계약·증거·예산 측정 누락을 확인한 뒤 Arena를 다시 실행하세요.")
+                              headline="승격 보류: 필수 요구사항·증거·Arena 게이트를 모두 통과한 후보가 없다.",
+                              rationale="평균 점수와 압축률은 진단용이다. 요구사항·증거·사용량 예산의 FAIL/UNVERIFIED 항목은 승격할 수 없다.",
+                              next_step="게이트 사유에서 계약·증거·예산 측정 누락을 확인한 뒤 Arena를 다시 실행한다.")
     return recommendation
 
 
@@ -1641,42 +1630,42 @@ def _run_arena_matrix(
     matrix_caveats: list[str] = []
     if run_stats["workers"] > 1:
         matrix_caveats.append(
-            f"**병렬 실행 속도 영향**: `workers={run_stats['workers']}`로 동시 실행되어 개별 Avg Latency에 경합이 포함될 수 있습니다. 정밀 속도 비교 시 `-j 1` 권장."
+            f"**병렬 실행 지연 영향**: `workers={run_stats['workers']}`로 동시 실행되어 개별 평균 지연 시간에 경합이 포함될 수 있다. 정밀 비교 시 `-j 1`로 실행한다."
         )
     if len(cases) < 3:
         matrix_caveats.append(
-            f"**소표본 주의**: 평가 케이스가 {len(cases)}건으로 적어 단일 케이스 변동 폭이 큽니다."
+            f"**소표본 주의**: 평가 케이스가 {len(cases)}건으로 적어 단일 케이스 변동 폭이 크다."
         )
     if run_stats["error_count"] > 0:
         matrix_caveats.append(
-            f"**실행 오류 발생**: 평가 중 총 **{run_stats['error_count']}건**의 CLI 호출 오류가 발생해 0점 처리되었습니다."
+            f"**실행 오류 발생**: 평가 중 총 **{run_stats['error_count']}건**의 CLI 호출 오류가 발생해 0점 처리됐다."
         )
     if any(bool(r.get("cost_estimated", False)) for r in rows):
         matrix_caveats.append(
-            "**추정 토큰 포함**: 일부 타겟에서 글자 수 기반 추정치(`~$`)가 포함되었습니다."
+            "**추정 토큰 포함**: 일부 대상에서 글자 수 기반 추정치(`~$`)가 포함됐다."
         )
     matrix_caveats.append(
-        "**타겟별 자체 채점**: 각 타겟은 자신의 CLI/모델을 채점기(Judge)로 사용했습니다."
+        "**대상별 자체 채점**: 각 대상은 자신의 CLI/모델을 채점기로 사용했다."
     )
 
     if (
         best_value["target"] == best_quality["target"]
         and best_value["id"] == best_quality["id"]
     ):
-        rec_headline = f"`{best_quality['target']}` + `{best_quality['id']}` 조합을 추천합니다 (품질·가성비 동시 1위)."
+        rec_headline = f"`{best_quality['target']}` + `{best_quality['id']}` 조합을 추천한다 (최고 품질·최고 가성비 동시 1위)."
         rec_rationale = (
             f"평균 **{best_quality['avg_score']:.1f}점**(통과율 {best_quality['passed']}/{best_quality['total']}), "
-            f"평균 속도 **{best_quality['avg_latency']:.1f}s**, 추정 비용 **{_format_cost(best_quality['total_cost_usd'], best_quality['cost_estimated'])}**로 "
-            f"품질 최우선과 비용 대비 효율 기준을 모두 충족했습니다."
+            f"평균 지연 **{best_quality['avg_latency']:.1f}s**, 추정 비용 **{_format_cost(best_quality['total_cost_usd'], best_quality['cost_estimated'])}**로 "
+            f"최고 품질과 최고 가성비 기준을 모두 충족했다."
         )
     else:
         cost_delta = _fmt_pct_delta(best_value["total_cost_usd"], best_quality["total_cost_usd"])
         lat_delta = _fmt_pct_delta(best_value["avg_latency"], best_quality["avg_latency"])
-        rec_headline = f"가성비 기준 `{best_value['target']}` + `{best_value['id']}` (품질 최우선 시 `{best_quality['target']}` + `{best_quality['id']}`)을 추천합니다."
+        rec_headline = f"최고 가성비 기준 `{best_value['target']}` + `{best_value['id']}`(최고 품질 기준 `{best_quality['target']}` + `{best_quality['id']}`)을 추천한다."
         rec_rationale = (
             f"`{best_value['target']} / {best_value['id']}`는 최고 품질({best_quality['avg_score']:.1f}점)과 "
             f"**{best_value['avg_score'] - best_quality['avg_score']:+.1f}점** 차이(3점 이내)를 유지하면서 "
-            f"비용 **{cost_delta}**, 속도 **{lat_delta}** 이점을 보였습니다."
+            f"비용 **{cost_delta}**, 지연 시간 **{lat_delta}** 이점을 보였다."
         )
 
     gates = {}
@@ -1691,11 +1680,11 @@ def _run_arena_matrix(
     eligible_rows = [row for row in rows if row["id"].startswith("challenger_") and row.get("promotion_gate", {}).get("eligible")]
     if eligible_rows:
         safe_best = max(eligible_rows, key=lambda row: (row["avg_score"], -row["total_cost_usd"]))
-        rec_headline = f"`{safe_best['target']} / {safe_best['id']}`만 필수 게이트를 통과한 후보 중 승격 검토 대상으로 추천합니다."
-        rec_rationale = "계약 검증 PASS, Arena 전체 통과, 품질/압축 및 속도 조건 충족. 실제 반영은 사람 검토 후 수행합니다."
+        rec_headline = f"`{safe_best['target']} / {safe_best['id']}`만 필수 게이트를 통과한 후보 중 승격 검토 대상으로 추천한다."
+        rec_rationale = "계약 검증 PASS, Arena 전체 통과, 품질·압축 및 지연 시간 조건 충족. 실제 반영은 사람 검토 후 수행한다."
     else:
-        rec_headline = "승격 보류: 필수 요구사항·증거·Arena 게이트를 모두 통과한 후보가 없습니다."
-        rec_rationale = "Best Quality / Best Value는 관측 점수 순위일 뿐 승격 추천이 아닙니다."
+        rec_headline = "승격 보류: 필수 요구사항·증거·Arena 게이트를 모두 통과한 후보가 없다."
+        rec_rationale = "최고 품질·최고 가성비는 관측 점수 순위일 뿐 승격 추천이 아니다."
 
     sleep_notes: list[str] = []
     for t_label in target_labels:
@@ -1763,9 +1752,9 @@ def _run_arena_matrix(
     )
 
     exec_mode = (
-        f"Parallel (`workers={run_stats['workers']}`)"
+        f"병렬 (`workers={run_stats['workers']}`)"
         if run_stats["workers"] > 1
-        else "Sequential (`workers=1`)"
+        else "순차 (`workers=1`)"
     )
     target_desc = ", ".join(
         f"`{t}` → `{resolved_models[t]['resolved_model']}` ({resolved_models[t]['model_source']})"
@@ -1774,7 +1763,7 @@ def _run_arena_matrix(
 
     split = args.split
     md_lines = [
-        f"# skill-walker Matrix Report: `{args.name}` ({split})",
+        f"# skill-walker Arena 매트릭스 리포트: `{args.name}` ({split})",
         "",
         "## 결론 및 추천",
         "",
@@ -1782,11 +1771,11 @@ def _run_arena_matrix(
         ">",
         f"> {rec_rationale}",
         "",
-        f"- **Best Quality**: {quality_line}",
-        f"- **Best Value (최고점 3점 이내 Pareto)**: {value_line}",
+        f"- **최고 품질**: {quality_line}",
+        f"- **최고 가성비 (최고점 3점 이내 중 최저 비용)**: {value_line}",
     ]
     if sleep_notes:
-        md_lines.extend(["", "### 타겟별 Sleep-Test 요약", ""])
+        md_lines.extend(["", "### 대상별 대수면 판정 요약", ""])
         for note in sleep_notes:
             md_lines.append(f"- {note}")
     md_lines.extend(["", "### 판정 해석 시 참고 사항", ""])
@@ -1802,16 +1791,16 @@ def _run_arena_matrix(
             "| :--- | :--- |",
             f"| 실행 시각 | `{generated_at}` |",
             f"| 대상 자산 | `{args.name}` (`kind={meta.get('kind', 'unknown')}`) |",
-            f"| 평가 데이터셋 | `{eval_path}` (`split={split}`, `{len(cases)} cases`, 총 `{run_stats['total_jobs']}`회 생성 + `{run_stats['total_jobs']}`회 채점) |",
-            f"| 타겟 / 감지 모델 | {target_desc} |",
-            f"| 실행 방식 / 총 소요 시간 | {exec_mode} · Wall time **{run_stats['wall_time_sec']:.1f}s** (호출당 타임아웃 `120s`, 오류 `{run_stats['error_count']}건`) |",
+            f"| 평가셋 | `{eval_path}` (`split={split}`, `{len(cases)}건`, 생성 `{run_stats['total_jobs']}`회 + 채점 `{run_stats['total_jobs']}`회) |",
+            f"| 대상 / 감지 모델 | {target_desc} |",
+            f"| 실행 방식 / 총 소요 시간 | {exec_mode} · 전체 **{run_stats['wall_time_sec']:.1f}s** (호출당 타임아웃 `120s`, 오류 `{run_stats['error_count']}건`) |",
             "| Bare 격리 방식 | 임시 빈 `HOME`/`CODEX_HOME` 격리 (전역 스킬·사용자 규칙 차단) |",
-            "| Best Quality 기준 | 최고 평균 점수 (동점 시 최저 비용 → 최단 속도) |",
-            "| Best Value 기준 | 최고점 `-3pt` 이내 후보 중 최저 비용 → 최단 속도 (Pareto) |",
+            "| 최고 품질 기준 | 최고 평균 점수 (동점 시 최저 비용 → 최단 지연) |",
+            "| 최고 가성비 기준 | 최고점 `-3점` 이내 후보 중 최저 비용 → 최단 지연 |",
             "",
-            "## 매트릭스 스코어카드",
+            "## 매트릭스 점수표",
             "",
-            "| Target | Resolved Model | Candidate | Rule Chars | Avg Score | Pass Rate | Avg Latency | Avg Tokens | Est Cost |",
+            "| 대상 | 감지 모델 | 후보 | 규칙 길이 | 평균 점수 | 통과율 | 평균 지연 | 평균 토큰 | 추정 비용 |",
             "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -1822,9 +1811,9 @@ def _run_arena_matrix(
     md_lines.extend(
         [
             "",
-            "## 타겟 × 케이스별 결과 요약",
+            "## 대상 × 케이스별 결과 요약",
             "",
-            "| Target | Candidate | Case | Score | Result | Latency | Cost | Reason |",
+            "| 대상 | 후보 | 케이스 | 점수 | 결과 | 지연 | 비용 | 채점 사유 |",
             "| :--- | :--- | :--- | ---: | :--- | ---: | ---: | :--- |",
         ]
     )

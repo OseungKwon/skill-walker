@@ -24,7 +24,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>skill-walker — Triage Map &amp; Decision Brief</title>
+  <title>skill-walker — 생존 지도 &amp; 판결문</title>
   <style>
     :root,
     html[data-theme="dark"] {
@@ -1582,7 +1582,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             const p = r.promotion || "";
             const v = r.verdict || "";
             let st = "healthy";
-            let rs = v || "Arena 결과만 존재합니다.";
+            let rs = v || "Arena 결과만 있다.";
             if (p.startsWith("BLOCKED")) { st = "blocked"; rs = p; }
             else if (p.startsWith("PROMOTE ")) { st = "promote"; rs = p; }
             else if (v.startsWith("SLEEP-TEST WARNING")) { st = "sleep"; rs = v; }
@@ -1610,7 +1610,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       }
 
       const STATUS_META = {
-        blocked: { label: "필수 검증 보류", short: "BLOCKED", tone: "critic" },
+        blocked: { label: "승격 보류", short: "BLOCKED", tone: "critic" },
         promote: { label: "승격 대기", short: "PROMOTE", tone: "promote" },
         sleep: { label: "대수면 경보", short: "SLEEP-TEST", tone: "sleep" },
         critic: { label: "설계 진단", short: "CRITIC", tone: "critic" },
@@ -1626,10 +1626,10 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       };
 
       const CAND_ROLE = {
-        champion: "현재 운영",
-        bare: "순정 기준선",
+        champion: "현재 운영 버전",
+        bare: "스킬 없는 대조군",
         challenger_a: "점진 개선",
-        challenger_b: "패러다임 전환",
+        challenger_b: "제로베이스 재설계",
       };
 
       let savedCmdMode = "skill";
@@ -1835,16 +1835,16 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         return [
           {
             key: "walk",
-            label: "전체 순회(walk)",
-            skill: "/skill-walker 전체 자산 walk(노후화 순회 점검) 실행해줘",
+            label: "순회 (walk)",
+            skill: "/skill-walker 전체 자산 walk 순회 실행해줘",
             cli: cliBase + " walk --cli antigravity",
             tone: "healthy",
             recommended: true,
           },
           {
             key: "radar",
-            label: "패턴 리서치(radar)",
-            skill: "/skill-walker 최신 radar 패턴 리서치 갱신해줘",
+            label: "레이더 (radar)",
+            skill: "/skill-walker 최신 radar 패턴 카드 갱신해줘",
             cli: cliBase + " radar --cli antigravity",
             tone: "critic",
             recommended: false,
@@ -1857,23 +1857,23 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const name = asset.name;
         const makeEvolve = (rec) => ({
           key: "evolve",
-          label: "진화(evolve)",
-          skill: "/skill-walker " + name + " evolve(Track A·B 후보 생성) 돌리고 holdout arena까지 실행해줘",
+          label: "진화 (evolve)",
+          skill: "/skill-walker " + name + " Track A·B 후보를 evolve로 생성하고 holdout Arena까지 실행해줘",
           cli: cliBase + " evolve " + name + " --cli " + cli + " --run-arena",
           tone: "promote",
           recommended: !!rec,
         });
         const makeArena = (rec) => ({
           key: "arena",
-          label: "검증(arena)",
-          skill: "/skill-walker " + name + " holdout arena 실행해줘",
+          label: "평가 (arena)",
+          skill: "/skill-walker " + name + " holdout Arena 실행해줘",
           cli: cliBase + " arena " + name + " --split holdout --cli " + cli,
           tone: "blind",
           recommended: !!rec,
         });
         const makeCritic = (rec) => ({
           key: "critic",
-          label: "설계 진단(critic)",
+          label: "설계 진단 (critic)",
           skill: "/skill-walker " + name + " Track C 설계 진단(critic) 실행해줘",
           cli: cliBase + " critic " + name + " --cli " + cli,
           tone: "critic",
@@ -1967,7 +1967,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const pText = rep.promotion || "";
           const vText = rep.verdict || "";
           if (pText.startsWith("BLOCKED")) {
-            return { tone: "critic", badge: "BLOCKED", headline: "승격 보류 — 필수 요구사항·증거 검증 필요",
+            return { tone: "critic", badge: "승격 보류 · BLOCKED", headline: "승격 보류 — 필수 요구사항·증거 검증 필요",
                      rationale: pText, focusCand: "" };
           }
           const pm = pText.match(/^PROMOTE\\s+(\\S+)/);
@@ -1977,44 +1977,44 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             const pct = champ.prompt_chars > 0 ? Math.round((1 - w.prompt_chars / champ.prompt_chars) * 100) : 0;
             return {
               tone: "promote",
-              badge: "PROMOTE " + w.id,
-              headline: w.id + " 승격 추천 — 평균 " + fmtDelta(sd, "점", 1) + (pct > 0 ? ", 규칙 " + pct + "% 압축" : ""),
-              rationale: "동일 조건 holdout 평가에서 Champion 대비 파레토 우위를 확보했습니다. 결정적 케이스와 섹션별 Diff를 확인한 뒤 승인하세요.",
+              badge: "승격 · PROMOTE " + w.id,
+              headline: w.id + " 승격 추천 — 평균 " + fmtDelta(sd, "점", 1) + (pct > 0 ? ", 규칙 길이 " + pct + "% 축소" : ""),
+              rationale: "동일 조건 holdout 평가에서 Champion 대비 파레토 우위를 확보했다. 결정적 케이스와 섹션별 변경 내역을 확인한 뒤 승인한다.",
               focusCand: w.id,
             };
           }
           if (vText.startsWith("SLEEP-TEST WARNING")) {
             return {
               tone: "sleep",
-              badge: "SLEEP-TEST WARNING",
-              headline: "대수면 경보 — 순정 모델(Bare)과 점수 차이가 없습니다",
-              rationale: "현재 스킬이 모델 기준 과잉 설계됐거나, 평가 케이스가 너무 쉬워 변별력이 없을 수 있습니다.",
+              badge: "대수면 경보 · SLEEP-TEST WARNING",
+              headline: "대수면 경보 — Bare와 점수 차이가 없다",
+              rationale: "현재 스킬이 모델 기준 과잉 설계됐거나, 평가 케이스가 너무 쉬워 변별력이 없을 수 있다.",
               focusCand: "bare",
             };
           }
           const chals = summaries.filter(s => s.id.startsWith("challenger_"));
           return {
             tone: "healthy",
-            badge: "KEEP champion",
+            badge: "유지 · KEEP champion",
             headline: "현재 Champion 유지 권장",
-            rationale: vText || "아직 Champion을 의미 있게 앞선 후보가 없습니다. 실패 사례가 생기면 dev.yaml에 캡처하세요.",
+            rationale: vText || "아직 Champion을 의미 있게 앞선 후보가 없다. 실패 사례가 생기면 dev.yaml에 캡처한다.",
             focusCand: chals.length > 0 ? chals[0].id : (byId.bare ? "bare" : ""),
           };
         }
-        if (asset.critic && asset.critic.verdict !== "KEEP") {
+        if (asset.critic && !["KEEP", "KEEP_SCOPE"].includes(asset.critic.verdict)) {
           return {
             tone: "critic",
-            badge: "CRITIC: " + asset.critic.verdict,
+            badge: "설계 진단 · " + asset.critic.verdict,
             headline: "설계 진단 결과 — " + asset.critic.verdict + " 권장",
-            rationale: asset.critic.verdict_summary || "Track C 설계 진단 리포트를 확인해 계층 정리와 평가셋 보강을 진행하세요.",
+            rationale: asset.critic.verdict_summary || "Track C 설계 진단 리포트를 확인해 계층 정리와 평가셋 보강을 진행한다.",
             focusCand: "",
           };
         }
         return {
           tone: "blind",
-          badge: asset.holdout_count === 0 ? "NO HOLDOUT" : "NO ARENA RUN",
-          headline: asset.holdout_count === 0 ? "평가셋 공백 — holdout 검증이 필요합니다" : "아직 Arena 실행 기록이 없습니다",
-          rationale: asset.triage_reason || "아래 권장 명령으로 첫 검증을 시작하세요.",
+          badge: asset.holdout_count === 0 ? "평가셋 공백" : "Arena 미실행",
+          headline: asset.holdout_count === 0 ? "평가셋 공백 — holdout 검증이 필요하다" : "아직 Arena 실행 기록이 없다",
+          rationale: asset.triage_reason || "아래 권장 명령으로 첫 평가를 시작한다.",
           focusCand: "",
         };
       }
@@ -2093,7 +2093,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         const wrap = el("div", { class: "mini-lift" });
         const top = el("div", { class: "mini-lift-top mono" });
         top.appendChild(el("span", null, "규칙 길이 " + curLines + " / " + maxLines + "줄"));
-        top.appendChild(el("span", null, asset.champion_chars ? Number(asset.champion_chars).toLocaleString() + " chars" : "-"));
+        top.appendChild(el("span", null, asset.champion_chars ? Number(asset.champion_chars).toLocaleString() + "자" : "-"));
         wrap.appendChild(top);
 
         const track = el("div", { class: "size-track" });
@@ -2111,9 +2111,9 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const hero = el("section", { class: "map-hero" });
         const hLeft = el("div");
-        hLeft.appendChild(el("h1", { class: "map-title" }, "전체 스킬 생존 지도"));
+        hLeft.appendChild(el("h1", { class: "map-title" }, "생존 지도"));
         hLeft.appendChild(el("p", { class: "map-sub" },
-          "등록된 자산 " + assets.length + "개 · Arena 리포트 " + reports.length + "건 — 카드를 눌러 1페이지 판결문으로 이동하세요."));
+          "등록된 자산 " + assets.length + "개 · Arena 리포트 " + reports.length + "건 — 카드를 눌러 판결문으로 이동한다."));
         hero.appendChild(hLeft);
         if (homeDir) {
           hero.appendChild(el("div", { class: "home-tag mono", title: homeDir }, homeDir));
@@ -2157,7 +2157,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           : assets.filter(a => a.triage_status === state.filter);
 
         if (filtered.length === 0) {
-          appEl.appendChild(el("div", { class: "section empty-state" }, "해당 상태의 자산이 없습니다."));
+          appEl.appendChild(el("div", { class: "section empty-state" }, "해당 상태의 자산이 없다."));
           return;
         }
 
@@ -2169,12 +2169,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           },
           {
             title: "설계 점검 · 평가셋 보강",
-            desc: "Track C 진단 또는 holdout/Arena 공백",
+            desc: "Track C 설계 진단 또는 평가셋 공백",
             statuses: ["critic", "blind_spot"],
           },
           {
             title: "안정 운영 중",
-            desc: "Champion이 Bare 대비 유효함",
+            desc: "Champion이 Bare보다 유효하다",
             statuses: ["healthy"],
           },
         ];
@@ -2241,7 +2241,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       function renderLiftWeightPanel(rep, summaries, caseIds, detailMap) {
         const sec = el("section", { class: "section" });
         const head = el("div", { class: "section-head" });
-        head.appendChild(el("h2", { class: "section-title" }, "Bare 기준선 Lift & 규칙 무게"));
+        head.appendChild(el("h2", { class: "section-title" }, "Bare 대비 점수 및 규칙 길이"));
         const pricing = rep.pricing || { input_per_1m: 3, output_per_1m: 15 };
         head.appendChild(el("span", { class: "section-hint mono" },
           "모델: " + (rep.model || "-") + " · 입력 $" + pricing.input_per_1m + " / 출력 $" + pricing.output_per_1m + " per 1M"));
@@ -2262,7 +2262,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const matrix = el("div", { class: "lift-matrix" });
         const colsHead = el("div", { class: "lift-cols-head" });
-        ["후보", "Bare 기준선 대비 점수 (0–100)", "규칙 무게 (Chars)", "통과 · 비용 · 지연"].forEach(t => {
+        ["후보", "Bare 대비 점수 (0–100)", "규칙 길이(자)", "통과 · 비용 · 지연"].forEach(t => {
           colsHead.appendChild(el("span", null, t));
         });
         matrix.appendChild(colsHead);
@@ -2286,7 +2286,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const score = Number(s.avg_score || 0);
           const track = el("div", { class: "baseline-track" });
           if (bare) {
-            const ref = el("div", { class: "baseline-ref", title: "Bare 기준선: " + bareScore.toFixed(1) + "점" });
+            const ref = el("div", { class: "baseline-ref", title: "Bare: " + bareScore.toFixed(1) + "점" });
             ref.style.left = Math.max(2, Math.min(98, bareScore)) + "%";
             track.appendChild(ref);
 
@@ -2330,7 +2330,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           wCol.appendChild(wTrack);
 
           const wMeta = el("div", { class: "weight-meta mono" });
-          wMeta.appendChild(el("span", null, chars.toLocaleString() + " chars"));
+          wMeta.appendChild(el("span", null, chars.toLocaleString() + "자"));
           if (s.id !== "champion" && champChars > 0) {
             const pct = Math.round(((chars - champChars) / champChars) * 100);
             wMeta.appendChild(el("span", {
@@ -2400,12 +2400,12 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         if (src && (src.input || src.expected)) {
           const io = el("div", { class: "case-io" });
           const inBox = el("div");
-          inBox.appendChild(el("div", { class: "io-label" }, "입력 (Input)"));
+          inBox.appendChild(el("div", { class: "io-label" }, "입력"));
           inBox.appendChild(el("p", { class: "io-text" }, src.input || "-"));
           io.appendChild(inBox);
 
           const exBox = el("div");
-          exBox.appendChild(el("div", { class: "io-label" }, "기대 기준 (Expected)"));
+          exBox.appendChild(el("div", { class: "io-label" }, "기대 결과"));
           exBox.appendChild(el("p", { class: "io-text" }, src.expected || "-"));
           io.appendChild(exBox);
           card.appendChild(io);
@@ -2450,7 +2450,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const sec = el("section", { class: "section" });
         const head = el("div", { class: "section-head" });
-        head.appendChild(el("h2", { class: "section-title" }, "결정적 증거 (Signal-First 케이스 비교)"));
+        head.appendChild(el("h2", { class: "section-title" }, "결정적 케이스 비교"));
 
         const switcher = el("div", { class: "run-switcher" });
         switcher.appendChild(el("span", { class: "section-hint", style: "align-self:center;" }, "champion vs"));
@@ -2482,7 +2482,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         if (decisive.length === 0) {
           body.appendChild(el("div", { class: "callout sleep" },
-            "모든 케이스(" + tied.length + "건)가 champion과 " + state.compareCand + " 사이에서 동점입니다. 평가셋 변별력이 낮아졌거나 스킬이 과잉 설계됐을 수 있습니다."));
+            "모든 케이스(" + tied.length + "건)가 Champion과 " + state.compareCand + " 사이에서 동점이다. 평가셋 변별력이 낮아졌거나 스킬이 과잉 설계됐을 수 있다."));
         } else {
           decisive.forEach(cid => {
             body.appendChild(buildCaseCard(cid, detailMap[cid + "::champion"], detailMap[cid + "::" + state.compareCand], state.compareCand));
@@ -2513,7 +2513,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const sec = el("section", { class: "section" });
         const head = el("div", { class: "section-head" });
-        head.appendChild(el("h2", { class: "section-title" }, "구조화된 규칙 변화 (Diff)"));
+        head.appendChild(el("h2", { class: "section-title" }, "규칙 변경 내역"));
 
         const switcher = el("div", { class: "run-switcher" });
         entries.forEach(cid => {
@@ -2561,7 +2561,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
             row.appendChild(el("div", {
               class: "mono",
               style: "text-align:right;color:" + (item.delta_chars < 0 ? "var(--promote)" : (item.delta_chars > 0 ? "var(--sleep)" : "var(--text-quaternary)")),
-            }, fmtDelta(item.delta_chars, " chars", 0)));
+            }, fmtDelta(item.delta_chars, "자", 0)));
             listWrap.appendChild(row);
           });
           body.appendChild(listWrap);
@@ -2574,7 +2574,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           else if (l.startsWith("-") && !l.startsWith("---")) dels++;
         });
         const details = el("details", { class: "disclosure" });
-        details.appendChild(el("summary", { class: "mono" }, "전체 Unified Diff 보기 (+" + adds + " / -" + dels + "줄)"));
+        details.appendChild(el("summary", { class: "mono" }, "전체 변경 내역 보기 (+" + adds + " / -" + dels + "줄)"));
         const dBody = el("div", { class: "disclosure-body" });
         const box = el("div", { class: "diff-box" });
         lines.forEach(line => {
@@ -2598,7 +2598,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         const sec = el("section", { class: "section" });
         const head = el("div", { class: "section-head" });
-        head.appendChild(el("h2", { class: "section-title" }, critic ? "Track C 설계 진단 (Design Critic)" : "평가셋 건강도 & 다음 단계"));
+        head.appendChild(el("h2", { class: "section-title" }, critic ? "Track C 설계 진단" : "평가셋 상태 및 다음 단계"));
         if (critic) {
           head.appendChild(el("span", { class: "badge critic mono" }, critic.verdict + " · " + critic.date));
         } else {
@@ -2628,14 +2628,14 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         } else {
           const msgs = [];
           if (asset.holdout_count === 0) {
-            msgs.push("holdout.yaml이 비어 있어 승격·과적합 여부를 객관적으로 판정할 수 없습니다.");
+            msgs.push("holdout.yaml이 비어 있어 승격·과적합 여부를 객관적으로 판정할 수 없다.");
           }
           if (!hasRun) {
-            msgs.push("아직 Arena 실행 기록이 없습니다. Bare(순정 모델) 대조군을 포함한 첫 holdout 평가를 실행해 스킬 유지 가치를 확인하세요.");
+            msgs.push("아직 Arena 실행 기록이 없다. Bare(스킬 없는 순정 모델)를 포함한 첫 holdout 평가를 실행해 스킬 유지 가치를 확인한다.");
           }
           body.appendChild(el("div", { class: "callout" }, msgs.join(" ")));
           body.appendChild(el("div", { class: "mono", style: "font-size:12px;color:var(--text-tertiary);" },
-            "경로: " + (asset.source_path || "-") + " · 크기: " + (asset.champion_lines || 0) + "줄 / " + (asset.champion_chars || 0).toLocaleString() + " chars"));
+            "경로: " + (asset.source_path || "-") + " · 길이: " + (asset.champion_lines || 0) + "줄 / " + (asset.champion_chars || 0).toLocaleString() + "자"));
         }
 
         sec.appendChild(body);
@@ -2660,7 +2660,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 
         // Hero
         const hero = el("header", { class: "brief-hero" });
-        const back = el("button", { class: "back-link", type: "button" }, "← 전체 생존 지도");
+        const back = el("button", { class: "back-link", type: "button" }, "← 생존 지도");
         back.addEventListener("click", () => navigateToMap());
         hero.appendChild(back);
 
@@ -2701,13 +2701,13 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const g = el("div", { class: "guardrail-strip" });
           if (asset.north_star) {
             const line = el("div", { class: "guardrail-line" });
-            line.appendChild(el("span", { class: "guardrail-label" }, "North Star"));
+            line.appendChild(el("span", { class: "guardrail-label" }, "핵심 의도"));
             line.appendChild(document.createTextNode(asset.north_star));
             g.appendChild(line);
           }
           if (asset.non_goals && asset.non_goals.length > 0) {
             const det = el("details", { class: "disclosure subtle" });
-            det.appendChild(el("summary", null, "Non-Goals " + asset.non_goals.length + "개 보기"));
+            det.appendChild(el("summary", null, "금지 방향 " + asset.non_goals.length + "개 보기"));
             const body = el("div", { class: "disclosure-body" });
             const ul = el("ul", { class: "non-goal-list" });
             asset.non_goals.forEach(ng => ul.appendChild(el("li", null, ng)));
