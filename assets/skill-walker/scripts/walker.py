@@ -25,6 +25,7 @@ _SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 from dataclasses import asdict
+from accounting import decode_stream
 from budgets import Budget
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
 from packages import MANIFEST, bundle_files, write_generated_bundle, install_bundle
@@ -577,7 +578,7 @@ def _run_cli_prompt(
             return text, elapsed, usage
 
         if cli_name == "claude":
-            cmd = ["claude", "-p", "--output-format", "json"]
+            cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
             if isolated:
                 cmd.extend(["--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"])
                 if not evaluation:
@@ -600,10 +601,15 @@ def _run_cli_prompt(
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"claude failed (exit {proc.returncode}): {err}")
             raw_out = proc.stdout.strip()
-            parsed = _extract_json_object(raw_out)
+            streamed = decode_stream(raw_out)
+            parsed = streamed[0] if streamed else _extract_json_object(raw_out)
             if parsed is not None:
+                if parsed.get("is_error") is True:
+                    raise RuntimeError("CLI returned an error result")
                 text = str(parsed.get("result") or parsed.get("text") or raw_out).strip()
                 usage = _extract_usage_dict(parsed, prompt, text)
+                if streamed:
+                    usage.update(streamed[1])
                 return finish(text, elapsed, usage)
             return finish(raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out))
 
@@ -698,7 +704,7 @@ def _run_cli_prompt(
                 "agy",
                 "--disable-slash-commands",
                 "--output-format",
-                "json",
+                "stream-json",
             ]
             if model:
                 cmd.extend(["--model", model])
@@ -722,8 +728,11 @@ def _run_cli_prompt(
                 err = (proc.stderr or proc.stdout).strip()
                 raise RuntimeError(f"antigravity (agy) failed (exit {proc.returncode}): {err}")
             raw_out = proc.stdout.strip()
-            parsed = _extract_json_object(raw_out)
+            streamed = decode_stream(raw_out)
+            parsed = streamed[0] if streamed else _extract_json_object(raw_out)
             if parsed is not None:
+                if parsed.get("is_error") is True:
+                    raise RuntimeError("CLI returned an error result")
                 text = str(
                     parsed.get("result")
                     or parsed.get("response")
@@ -733,6 +742,8 @@ def _run_cli_prompt(
                     or raw_out
                 ).strip()
                 usage = _extract_usage_dict(parsed, prompt, text)
+                if streamed:
+                    usage.update(streamed[1])
                 return finish(text, elapsed, usage)
             return finish(raw_out, elapsed, _estimate_usage_from_chars(prompt, raw_out))
 

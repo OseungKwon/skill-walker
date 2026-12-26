@@ -69,17 +69,23 @@ def run_bounded(cmd, *, input=None, text=True, capture_output=True, cwd=None,
                         continue
                     if not isinstance(event, dict):
                         continue
+                    if event.get('type') == 'assistant' and isinstance(event.get('message'), dict):
+                        for content in event['message'].get('content', []):
+                            if isinstance(content, dict) and content.get('type') in ('tool_use', 'server_tool_use') and isinstance(content.get('id'), str):
+                                tools.add(content['id'])
+                                if len(tools) > budget.max_tool_calls:
+                                    raise BudgetExceeded('Tool-call budget exceeded')
                     item = event.get('item')
                     if isinstance(item, dict) and item.get('type') in TOOL_TYPES and event.get('type') in ('item.started', 'item.completed'):
                         tools.add(item.get('id', str(len(tools))))
                         if len(tools) > budget.max_tool_calls:
                             raise BudgetExceeded('Tool-call budget exceeded')
-                    if event.get('type') == 'turn.completed':
+                    if event.get('type') in ('turn.completed', 'result'):
                         turns += 1
                         if turns > budget.max_model_calls:
                             raise BudgetExceeded('CLI-turn budget exceeded')
                     usage = event.get('usage')
-                    if event.get('type') == 'turn.completed' and isinstance(usage, dict):
+                    if event.get('type') in ('turn.completed', 'result') and isinstance(usage, dict):
                         for field in totals:
                             value = usage.get(field)
                             if type(value) is int:

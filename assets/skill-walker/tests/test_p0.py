@@ -251,5 +251,41 @@ class PromotionTests(unittest.TestCase):
             result=w.cmd_contract(argparse.Namespace(name='sample',candidate='challenger_b',output=''))
         self.assertEqual(result,2)  # found, but lacks independent evidence; not "not found" (1)
 
+class StreamAccountingTests(unittest.TestCase):
+    def transcript(self, tools=True):
+        return '\n'.join(json.dumps(e) for e in [
+            {'type':'system','subtype':'init'},
+            {'type':'assistant','message':{'content':[{'type':'tool_use','id':'t1','name':'Bash'}] if tools else [{'type':'text','text':'42'}]}},
+            {'type':'assistant','message':{'content':[{'type':'tool_use','id':'t1','name':'Bash'}] if tools else [{'type':'text','text':'42'}]}},
+            {'type':'result','result':'42','num_turns':2,'usage':{'input_tokens':10,'output_tokens':5}},
+        ])
+
+    def test_compatible_transcript_counts_tools_once(self):
+        from accounting import decode_stream
+        result,counters=decode_stream(self.transcript())
+        self.assertEqual(result['result'],'42')
+        self.assertEqual(counters,{'tool_calls':1,'model_calls':1})
+
+    def test_zero_tools_requires_complete_transcript(self):
+        from accounting import decode_stream
+        self.assertEqual(decode_stream(self.transcript(False))[1]['tool_calls'],0)
+        final=json.dumps({'type':'result','result':'42','usage':{'input_tokens':10,'output_tokens':5}})
+        self.assertEqual(decode_stream(final)[1],{})
+
+    def test_claude_and_antigravity_adapters_accept_compatible_stream(self):
+        for backend in ('claude','antigravity'):
+            with self.subTest(backend=backend), patch.object(w,'run_bounded',return_value=subprocess.CompletedProcess([],0,self.transcript(),'')) as run:
+                output,_,usage=w._run_cli_prompt(backend,'fixture',isolated=True)
+                self.assertEqual(output,'42')
+                self.assertEqual(usage['tool_calls'],1)
+                self.assertEqual(usage['model_calls'],1)
+                self.assertIn('stream-json',run.call_args.args[0])
+
+    def test_compatible_tool_event_enforces_live_budget(self):
+        event=json.dumps({'type':'assistant','message':{'content':[{'type':'tool_use','id':'t1','name':'Bash'}]}})
+        script=f'import time; print({event!r},flush=True); time.sleep(5)'
+        with self.assertRaises(BudgetExceeded):
+            run_bounded([sys.executable,'-c',script],timeout=2,budget=Budget(max_tool_calls=0))
+
 
 if __name__=='__main__': unittest.main()
