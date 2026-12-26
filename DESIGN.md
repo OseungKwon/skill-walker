@@ -1,45 +1,25 @@
-# DESIGN.md — 대시보드 설계 명세
+# skill-walker Markdown 운영 브리핑 설계
 
-`skill-walker` 로컬 HTML 대시보드(`assets/skill-walker/scripts/dashboard.py`, 루트 `scripts/dashboard.py`는 전달용 shim)에 적용하는 정보 구조, 디자인 토큰, 레이아웃 기준이다.
-일반 SaaS 어드민 템플릿(고정 사이드바 + KPI 카드 4개 + 탭 전환)을 버리고, **생존 지도**와 **판결문** 2단계 흐름으로 사람 검토(HITL) 의사결정을 단축한다.
+`skill-walker`는 웹 서버나 HTML 대시보드 스캐폴딩을 두지 않고, **사람과 에이전트가 동일한 Markdown 문서를 보고 판단·피드백·승인하는 구조**를 채택한다.
 
-## 1. 정보 구조 (2단계 흐름)
+## 문서 구성 (`~/.skill-walker/reports/`)
 
-1. **생존 지도 (`#map`)**
-   - 등록된 모든 자산(`assets/`)의 상태를 긴급도별 레인(`지금 결정 필요` · `설계 점검 · 평가셋 보강` · `안정 운영 중`)으로 분류해 한눈에 보여 준다.
-   - 각 카드에 `Bare → Champion` 미니 점수 차 바(Arena 미실행 시 규칙 길이 대비 `max_lines`), `dev`/`holdout` 커버리지, 핵심 판정 사유를 담는다.
-2. **판결문 (`#asset/<name>`)**
-   - 탭 전환 없이 위에서 아래로 읽고 승인하는 단일 스크롤 상세 화면이다.
-   - 순서: **판정 요약 및 `north_star`·`non_goals`** → **Bare 대비 점수 및 규칙 길이** → **결정적 케이스 비교(동점 케이스는 `<details>` 접힘)** → **규칙 변경 내역(섹션 압축률 + 전체 변경 내역 `<details>`)** → **Track C 설계 진단 / 평가셋 상태** → **하단 고정 액션 바(권장 명령 원클릭 복사)**.
+| 파일 | 역할 | 자동 갱신 시점 |
+|---|---|---|
+| `BRIEFING.md` | 전체 자산의 4단계 의사결정 요약, Action Queue, 5단계 수명주기, Bare 대비 가치, 최근 `walk`·`auto`·Radar·스케줄 현황 | `walk`, `auto`, `arena`, `promote`, `view` 완료 시 자동 갱신 |
+| `assets/<name>.md` | 단일 자산의 의사결정 요약, Arena 4파전 비교표, 승격 게이트·계약 체크리스트, 시각 산출물 이미지/링크, 섹션별 변화표 + Unified Diff, 실행 이력, Track C 진단 | `BRIEFING.md`와 함께 전 자산 자동 갱신 |
 
-## 2. 디자인 원칙
+## 판단 흐름
 
-- **Compact Frame**: 상단 바 `48px`, 하단 액션 바 `52px`로 콘텐츠 영역을 최대한 확보한다.
-- **핵심 신호 우선 노출**: 승패가 갈렸거나 실패한 케이스만 기본 노출하고, 동점 통과 케이스·전체 변경 내역·금지 방향 목록은 네이티브 `<details>`/`<summary>`로 접어 노이즈를 줄인다.
-- **다크 우선 및 라이트 웜 스톤 테마**: `<meta name="color-scheme" content="dark light">`를 선언하고, 다크(딥 잉크)와 라이트(웜 스톤) 테마 모두 동일한 의미론적 토큰을 사용한다.
-- **의미론적 상태 색**: 장식용 그라데이션 대신 행동 상태로 색상을 제한한다(`promote` 녹색, `sleep` 황색, `critic` 보라, `blind_spot` 슬레이트, `healthy` 인디고).
-
-## 3. Color Tokens
-
-| Token | Dark (Default) | Light | 용도 |
-| :--- | :--- | :--- | :--- |
-| `--bg-0` | `#0a0b0d` | `#f8f7f4` | 메인 캔버스 바닥 |
-| `--bg-1` | `#111317` | `#ffffff` | 상/하단 바, 내부 표면 |
-| `--bg-2` | `#161920` | `#ffffff` | 카드, 섹션 패널 |
-| `--bg-3` | `#1d212b` | `#f1f0ec` | 강조 헤더, 트랙 바닥 |
-| `--border-primary` | `#252a35` | `#e2e0d8` | 기본 1px 보더 |
-| `--text-primary` | `#f3f4f6` | `#14161a` | 제목, 본문 핵심 |
-| `--text-secondary` | `#cbd2dc` | `#374151` | 보조 본문 |
-| `--text-tertiary` | `#8d96a5` | `#5d6470` | 메타 정보, 힌트 |
-| `--accent` | `#6c7bff` | `#4f46e5` | 주요 CTA, 활성 필터, Champion |
-| `--promote` | `#34d399` | `#047857` | 승격 추천 / PASS / 압축 |
-| `--sleep` | `#fbbf24` | `#b45309` | 대수면 경보 / 주의 / 동점 |
-| `--critic` | `#a78bfa` | `#6d28d9` | Track C 설계 진단 |
-| `--blind` | `#94a3b8` | `#475569` | 평가셋 공백 / 미실행 |
-| `--danger` | `#f87171` | `#b91c1c` | FAIL / 삭제 |
-
-## 4. Typography & Motion
-
-- **Sans**: `"Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`
-- **Mono**: `ui-monospace, SFMono-Regular, "Berkeley Mono", Menlo, monospace` (`tabular-nums`)
-- **Disclosure Motion**: `summary::before` 셰브론 회전 및 `details::details-content` 높이 전환은 `@media (prefers-reduced-motion: no-preference)` 안에서만 적용하며, 미지원 브라우저에서는 즉시 열리고 닫히는 점진적 향상으로 동작한다.
+1. **운영 요약 & Action Queue (`BRIEFING.md` 최상단)**
+   - 14개 세부 상태를 **4단계 의사결정 버킷**(`승격 검토 대기`, `조치 필요`, `평가 필요`, `안정 유지`)으로 묶어 우선순위순으로 노출한다.
+   - 각 항목에 판정 사유, `fast` 모드 참고 결과, 바로 실행할 CLI 명령어, **에이전트에게 바로 지시할 수 있는 1줄 프롬프트 예시**를 함께 제시한다.
+2. **수명주기 & Bare 대비 가치**
+   - 5단계 수명주기(`메타 · 평가셋 · 후보 · Arena · 승격`)를 기호(`●` 완료 · `◐` 확인 필요 · `✕` 실패 · `○` 대기)로 압축 표시한다.
+   - 최근 holdout의 `Champion − Bare` 델타를 표시해 대수면(과잉 설계) 여부를 즉시 판독한다.
+3. **시각 산출물 & Diff 검토 (`assets/<name>.md`)**
+   - 이미지 산출물(`.png`, `.jpg`, `.webp`, `.svg`)은 마크다운 이미지로 인라인 임베드하고, HTML 등 기타 산출물은 상대 경로 링크와 SHA-256 해시를 기록한다.
+   - Unified Diff는 `<details>` 접힘 블록으로 제공해 문서 가독성을 유지하면서도 즉시 리뷰할 수 있게 한다.
+4. **안전 경계**
+   - `BRIEFING.md`와 `assets/<name>.md`는 holdout 케이스 본문이나 채점 프롬프트를 포함하지 않으며, 집계 점수와 게이트 요약만 기록한다.
+   - 승격 반영(`promote --apply`)은 여전히 사람의 명시적 승인 후에만 실행한다.
