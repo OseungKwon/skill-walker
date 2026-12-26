@@ -13,6 +13,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import walker as w
+import arena_command
+import model_cli
+import review_commands
+from arena_evaluation import EvaluationRunner
 import contracts as c
 from budgets import Budget
 from execution import BudgetExceeded, run_bounded
@@ -22,8 +26,8 @@ import test_contracts as fixtures
 
 class JudgeTests(unittest.TestCase):
     def grade(self, raw):
-        with patch.object(w, '_run_cli_prompt', return_value=(raw, 0, {})):
-            return w._grade_output('codex', {'input': 'data'}, 'answer')
+        with patch.object(model_cli, '_run_cli_prompt', return_value=(raw, 0, {})):
+            return arena_command._arena().evaluator._grade_output('codex', {'input': 'data'}, 'answer')
 
     def test_false_boolean_is_false(self):
         self.assertFalse(self.grade('{"score":0,"pass":false,"reason":"wrong"}')['pass'])
@@ -49,8 +53,8 @@ class JudgeTests(unittest.TestCase):
         self.assertTrue(self.grade('```json\n{"score":100,"pass":true,"reason":"ok"}\n```')['judge_error'])
 
     def test_independent_judge_configuration_and_isolation(self):
-        with patch.object(w, '_run_cli_prompt', return_value=('{"score":90,"pass":true,"reason":"ok"}', 0, {})) as run:
-            self.assertTrue(w._grade_output('codex', {}, 'answer', model='generator', judge_cli='claude', judge_model='reviewer')['pass'])
+        with patch.object(model_cli, '_run_cli_prompt', return_value=('{"score":90,"pass":true,"reason":"ok"}', 0, {})) as run:
+            self.assertTrue(arena_command._arena().evaluator._grade_output('codex', {}, 'answer', model='generator', judge_cli='claude', judge_model='reviewer')['pass'])
         self.assertEqual(run.call_args.args[0], 'claude')
         self.assertEqual(run.call_args.kwargs['model'], 'reviewer')
         self.assertTrue(run.call_args.kwargs['isolated'])
@@ -82,8 +86,8 @@ class BudgetTests(unittest.TestCase):
     def test_all_candidates_use_same_environment_timeout_and_limits(self):
         def run(cli, prompt, **kwargs):
             return 'ok', 1, self.usage()
-        with patch.object(w, '_run_cli_prompt', side_effect=run) as calls:
-            rows = [w._eval_one('codex','fixture',cid,'',{'match':'exact','expected':'ok'}, {},
+        with patch.object(model_cli, '_run_cli_prompt', side_effect=run) as calls:
+            rows = [arena_command._arena().evaluator._eval_one('codex','fixture',cid,'',{'match':'exact','expected':'ok'}, {},
                                {'meta':{'budget':{'timeout_sec':9}}}) for cid in ('bare','champion','challenger_a')]
         self.assertTrue(all(call.kwargs['isolated'] for call in calls.call_args_list))
         self.assertEqual({call.kwargs['timeout'] for call in calls.call_args_list}, {9})
@@ -91,8 +95,8 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(len({json.dumps(row['budget']['limits'],sort_keys=True) for row in rows}),1)
 
     def test_exact_match_does_not_call_llm_judge(self):
-        with patch.object(w,'_run_cli_prompt',return_value=('ok',1,self.usage())), patch.object(w,'_grade_output') as judge:
-            row=w._eval_one('codex','fixture','bare','',{'match':'exact','expected':'ok'}, {})
+        with patch.object(model_cli, '_run_cli_prompt',return_value=('ok',1,self.usage())), patch.object(EvaluationRunner, '_grade_output') as judge:
+            row=arena_command._arena().evaluator._eval_one('codex','fixture','bare','',{'match':'exact','expected':'ok'}, {})
         self.assertTrue(row['pass'])
         judge.assert_not_called()
 
@@ -118,7 +122,7 @@ class BudgetTests(unittest.TestCase):
             (real/'.gemini/antigravity').mkdir(parents=True)
             (real/'.gemini/settings.json').write_text('untrusted config')
             (real/'.codex').mkdir(); (real/'.codex/auth.json').write_text('fixture token')
-            env=w._build_isolated_env(real, isolated)
+            env=model_cli._build_isolated_env(real, isolated)
             self.assertTrue((isolated/'.codex/auth.json').is_symlink())
             self.assertFalse((isolated/'.gemini/antigravity').exists())
             self.assertFalse((isolated/'.gemini/settings.json').exists())
@@ -170,7 +174,7 @@ print(json.dumps({'type':'turn.completed','usage':{'input_tokens':10,'cached_inp
 ''')
             fake.chmod(0o755)
             with patch.dict(os.environ,{'PATH':str(root)+os.pathsep+os.environ['PATH']}):
-                output,_,usage=w._run_cli_prompt('codex','run fixture',isolated=True,model='fixture',
+                output,_,usage=model_cli._run_cli_prompt('codex','run fixture',isolated=True,model='fixture',
                     workspace_files=bundle_files(entry),artifact_dir=root/'artifacts',evaluation=True,budget=Budget())
             self.assertEqual(output,'42')
             self.assertEqual(usage['tool_calls'],1)
@@ -248,7 +252,7 @@ class PromotionTests(unittest.TestCase):
     def test_contract_command_finds_package_candidate(self):
         write_generated_bundle(PackageTests().payload(),self.asset/'candidates/challenger_b')
         with contextlib.redirect_stdout(io.StringIO()):
-            result=w.cmd_contract(argparse.Namespace(name='sample',candidate='challenger_b',output=''))
+            result=review_commands.cmd_contract(argparse.Namespace(name='sample',candidate='challenger_b',output=''))
         self.assertEqual(result,2)  # found, but lacks independent evidence; not "not found" (1)
 
 class StreamAccountingTests(unittest.TestCase):
@@ -274,8 +278,8 @@ class StreamAccountingTests(unittest.TestCase):
 
     def test_claude_and_antigravity_adapters_accept_compatible_stream(self):
         for backend in ('claude','antigravity'):
-            with self.subTest(backend=backend), patch.object(w,'run_bounded',return_value=subprocess.CompletedProcess([],0,self.transcript(),'')) as run:
-                output,_,usage=w._run_cli_prompt(backend,'fixture',isolated=True)
+            with self.subTest(backend=backend), patch.object(model_cli, 'run_bounded',return_value=subprocess.CompletedProcess([],0,self.transcript(),'')) as run:
+                output,_,usage=model_cli._run_cli_prompt(backend,'fixture',isolated=True)
                 self.assertEqual(output,'42')
                 self.assertEqual(usage['tool_calls'],1)
                 self.assertEqual(usage['model_calls'],1)

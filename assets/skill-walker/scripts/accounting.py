@@ -6,6 +6,7 @@ its num_turns (internal agent loop count) is not comparable to a Codex CLI turn.
 """
 from __future__ import annotations
 import json
+from typing import Any
 
 
 def _decode_agy_stream(events: list[dict]):
@@ -74,3 +75,58 @@ def decode_stream(raw: str):
     if trace_valid and isinstance(usage, dict):
         counters = {'tool_calls':len(tools), 'model_calls':len(finals)}
     return result, counters
+
+
+def to_int(val: Any) -> int:
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return 0
+
+
+def to_float(val: Any) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def compute_cost_usd(
+    usage: dict[str, Any],
+    model_name: str,
+    pricing: dict[str, Any],
+) -> float:
+    direct_cost = to_float(usage.get("cost_usd", 0.0))
+    if direct_cost > 0:
+        return direct_cost
+
+    target = (model_name or str(usage.get("model", ""))).strip().lower()
+    entry: dict[str, Any] | None = None
+    if target:
+        for key, val in pricing.items():
+            if not isinstance(val, dict):
+                continue
+            k = key.lower()
+            if k == target:
+                entry = val
+                break
+        if entry is None:
+            for key, val in pricing.items():
+                if not isinstance(val, dict) or key == "default":
+                    continue
+                k = key.lower()
+                if k in target or target in k:
+                    entry = val
+                    break
+    if entry is None:
+        raw_def = pricing.get("default")
+        entry = raw_def if isinstance(raw_def, dict) else {}
+
+    in_rate = to_float(entry.get("input_per_1m", 2.0))
+    cached_rate = to_float(entry.get("cached_input_per_1m", 0.5))
+    out_rate = to_float(entry.get("output_per_1m", 8.0))
+    return (
+        to_int(usage.get("input_tokens", 0)) * in_rate
+        + to_int(usage.get("cached_tokens", 0)) * cached_rate
+        + to_int(usage.get("output_tokens", 0)) * out_rate
+    ) / 1_000_000.0

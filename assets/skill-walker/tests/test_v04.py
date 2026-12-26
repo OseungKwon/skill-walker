@@ -17,6 +17,16 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import walker
+import arena_command
+import asset_commands
+import briefing
+import evolution
+import model_cli
+import packages
+import promotion
+import review_commands
+import workspace
+from arena import _parse_model_targets
 from contracts import ContractError, check_contract, parse_reviewer_json
 from dashboard import build_asset_report_markdown, build_briefing_markdown, write_markdown_reports
 from traces import TraceError, extract_case_heuristic, load_trace_text
@@ -103,7 +113,7 @@ class V04Tests(unittest.TestCase):
         mock_response = json.dumps({
             "requirements": {rid: {"status": "PASS", "reason": "Verified in sample_output.json"} for rid in req_ids}
         })
-        with mock.patch.object(walker, "_run_cli_prompt", return_value=(mock_response, 0.5, {})):
+        with mock.patch.object(model_cli, "_run_cli_prompt", return_value=(mock_response, 0.5, {})):
             rc_cli = walker.main([
                 "--home", str(self.home), "verify", "demo", "challenger_a",
                 "--evidence", str(ev_file), "--cli", "codex",
@@ -206,14 +216,14 @@ class V04Tests(unittest.TestCase):
 
     def test_holdout_health_status_and_walk_do_not_leak_contents(self) -> None:
         # missing
-        hh_missing = walker._holdout_health(self.asset)
+        hh_missing = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_missing["status"], "missing")
         self.assertEqual(hh_missing["summary"], "없음 [미등록]")
 
         # empty
         holdout = self.asset / "evals" / "holdout.yaml"
         holdout.write_text("# empty\n", encoding="utf-8")
-        hh_empty = walker._holdout_health(self.asset)
+        hh_empty = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_empty["status"], "empty")
         self.assertEqual(hh_empty["summary"], "0건 [공백]")
 
@@ -224,7 +234,7 @@ class V04Tests(unittest.TestCase):
             '- id: h-002\n  input: "second"\n',
             encoding="utf-8",
         )
-        hh_thin = walker._holdout_health(self.asset)
+        hh_thin = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_thin["status"], "thin")
         self.assertIn("2건 [부족]", hh_thin["summary"])
 
@@ -237,7 +247,7 @@ class V04Tests(unittest.TestCase):
         )
         old_ts = time.time() - 45 * 86400
         os.utime(holdout, (old_ts, old_ts))
-        hh_stale = walker._holdout_health(self.asset, stale_days=30)
+        hh_stale = asset_commands._holdout_health(self.asset, stale_days=30)
         self.assertEqual(hh_stale["status"], "stale")
         self.assertIn("3건 (45d [정체])", hh_stale["summary"])
 
@@ -260,14 +270,14 @@ class V04Tests(unittest.TestCase):
         # ok (3 cases, fresh mtime)
         now_ts = time.time()
         os.utime(holdout, (now_ts, now_ts))
-        hh_ok = walker._holdout_health(self.asset, stale_days=30)
+        hh_ok = asset_commands._holdout_health(self.asset, stale_days=30)
         self.assertEqual(hh_ok["status"], "ok")
         self.assertEqual(hh_ok["summary"], "3건 (0d)")
 
     def test_evolve_track_a_package_and_single_file(self) -> None:
         self._approve_contract()
         # 1. Single-file Champion still writes challenger_a.md
-        with mock.patch.object(walker, "_run_cli_prompt", return_value=("# Improved Single\n", 0.2, {})):
+        with mock.patch.object(model_cli, "_run_cli_prompt", return_value=("# Improved Single\n", 0.2, {})):
             rc_single = walker.main(["--home", str(self.home), "evolve", "demo", "--tracks", "a", "--cli", "codex"])
         self.assertEqual(rc_single, 0)
         self.assertTrue((self.asset / "candidates" / "challenger_a.md").is_file())
@@ -314,7 +324,7 @@ class V04Tests(unittest.TestCase):
             captured_prompts.append(prompt)
             return bundle_reply, 0.3, {}
 
-        with mock.patch.object(walker, "_run_cli_prompt", side_effect=fake_cli):
+        with mock.patch.object(model_cli, "_run_cli_prompt", side_effect=fake_cli):
             rc_pkg = walker.main(["--home", str(pkg_home), "evolve", "pkgdemo", "--tracks", "a", "--cli", "codex"])
         self.assertEqual(rc_pkg, 0)
         self.assertIn("scripts/helper.py", captured_prompts[0])
@@ -328,7 +338,7 @@ class V04Tests(unittest.TestCase):
             walker.main(["--home", str(pkg_home), "evolve", "pkgdemo", "--tracks", "a", "--cli", "codex"])
 
     def test_parse_model_targets_with_effort_and_validation(self) -> None:
-        parsed = walker._parse_model_targets(
+        parsed = _parse_model_targets(
             "antigravity:default@low,codex:gpt-5@high,claude:sonnet,default@medium",
             "antigravity",
             default_effort="minimal",
@@ -343,7 +353,7 @@ class V04Tests(unittest.TestCase):
             ],
         )
         with self.assertRaises(ValueError):
-            walker._parse_model_targets("codex:gpt-5@turbo", "codex")
+            _parse_model_targets("codex:gpt-5@turbo", "codex")
 
     def test_run_cli_prompt_forwards_effort_flags(self) -> None:
         captured: list[tuple[str, list[str]]] = []
@@ -352,10 +362,10 @@ class V04Tests(unittest.TestCase):
             captured.append((cmd[0], list(cmd)))
             return mock.Mock(returncode=0, stdout="ok\n", stderr="")
 
-        with mock.patch.object(walker, "run_bounded", side_effect=fake_run):
-            walker._run_cli_prompt("claude", "hi", effort="low")
-            walker._run_cli_prompt("codex", "hi", effort="high")
-            walker._run_cli_prompt("antigravity", "hi", effort="medium")
+        with mock.patch.object(model_cli, "run_bounded", side_effect=fake_run):
+            model_cli._run_cli_prompt("claude", "hi", effort="low")
+            model_cli._run_cli_prompt("codex", "hi", effort="high")
+            model_cli._run_cli_prompt("antigravity", "hi", effort="medium")
 
         self.assertEqual(len(captured), 3)
         self.assertIn("--effort", captured[0][1])
@@ -365,7 +375,7 @@ class V04Tests(unittest.TestCase):
         self.assertEqual(captured[2][1][captured[2][1].index("--effort") + 1], "medium")
 
         with self.assertRaises(ValueError):
-            walker._run_cli_prompt("claude", "hi", effort="invalid")
+            model_cli._run_cli_prompt("claude", "hi", effort="invalid")
 
     def test_arena_candidates_filter_and_effort_matrix_dry_run(self) -> None:
         holdout = self.asset / "evals" / "holdout.yaml"
@@ -407,7 +417,7 @@ class V04Tests(unittest.TestCase):
             "## P-03. SecurityOnly\n- **status**: `proposed`\n- **tags**: `harness, safety`\n- body3\n\n"
             "## P-04. Old\n- status: retired\n- tags: all\n- body4\n"
         )
-        out_rule = walker._summarize_active_radar(sample, asset_kind="rule")
+        out_rule = evolution._summarize_active_radar(sample, asset_kind="rule")
         self.assertIn("## P-01. Core", out_rule)
         self.assertNotIn("- body2", out_rule)
         self.assertNotIn("- body3", out_rule)
@@ -416,7 +426,7 @@ class V04Tests(unittest.TestCase):
         self.assertIn("비활성 카드 인덱스", out_rule)
         self.assertIn("P-04. Old (`retired`)", out_rule)
 
-        out_skill = walker._summarize_active_radar(sample, asset_kind="skill")
+        out_skill = evolution._summarize_active_radar(sample, asset_kind="skill")
         self.assertIn("- body2", out_skill)
         self.assertNotIn("- body3", out_skill)
 
@@ -427,7 +437,7 @@ class V04Tests(unittest.TestCase):
             "## P-03. RootUrl\n- **status**: `proposed`\n- **tags**: `all`\n- https://arxiv.org\n\n"
             "## P-04. Valid\n- **status**: `proven`\n- **tags**: `all`\n- https://github.com/org/repo\n"
         )
-        warnings = walker._lint_radar_markdown(sample, active_cap=2)
+        warnings = evolution._lint_radar_markdown(sample, active_cap=2)
         joined = "\n".join(warnings)
         self.assertIn("P-01. MissingStatus: status 필드 누락", joined)
         self.assertIn("P-02. MissingTags: tags 필드 누락", joined)
@@ -478,8 +488,8 @@ class V04Tests(unittest.TestCase):
                 stderr="",
             )
 
-        with mock.patch.object(walker, "run_bounded", side_effect=fake_run):
-            text, _elapsed, usage = walker._run_cli_prompt("antigravity", "ping", isolated=True)
+        with mock.patch.object(model_cli, "run_bounded", side_effect=fake_run):
+            text, _elapsed, usage = model_cli._run_cli_prompt("antigravity", "ping", isolated=True)
 
         self.assertEqual(text, "OK")
         self.assertEqual(usage.get("tool_calls"), 0)
@@ -495,19 +505,19 @@ class V04Tests(unittest.TestCase):
     def test_fast_gate_and_auto_dry_run(self) -> None:
         champ = {"avg_score": 91.0, "prompt_chars": 4000, "budget_verified": False}
         better = {"avg_score": 95.0, "prompt_chars": 2400, "total": 2, "passed": 2, "errors": 0, "budget_verified": False}
-        ok, reason, badges = walker._evaluate_fast_gate(champ, better, "PASS")
+        ok, reason, badges = promotion._evaluate_fast_gate(champ, better, "PASS")
         self.assertTrue(ok)
         self.assertIn("PASS (fast mode", reason)
         self.assertIn("예산 카운터 추정치 포함", badges)
         self.assertIn("holdout 표본 부족(2건)", badges)
 
         regressed = {"avg_score": 89.0, "prompt_chars": 2000, "total": 2, "passed": 2, "errors": 0}
-        ok_reg, reason_reg, _ = walker._evaluate_fast_gate(champ, regressed, "PASS")
+        ok_reg, reason_reg, _ = promotion._evaluate_fast_gate(champ, regressed, "PASS")
         self.assertFalse(ok_reg)
         self.assertIn("Score regression", reason_reg)
 
         with_err = {"avg_score": 99.0, "prompt_chars": 2000, "total": 2, "passed": 1, "errors": 1}
-        ok_err, reason_err, _ = walker._evaluate_fast_gate(champ, with_err, "PASS")
+        ok_err, reason_err, _ = promotion._evaluate_fast_gate(champ, with_err, "PASS")
         self.assertFalse(ok_err)
         self.assertIn("execution error", reason_err)
 
@@ -518,14 +528,94 @@ class V04Tests(unittest.TestCase):
         self.assertIn("모드=fast", buf.getvalue())
         self.assertIn("최종 요약 1장", buf.getvalue())
 
-    def test_markdown_briefing_and_asset_reports_generation(self) -> None:
-        self.assertEqual(walker._decision_stage_for("promote"), "action_ready")
-        self.assertEqual(walker._decision_stage_for("failed"), "needs_attention")
-        self.assertEqual(walker._decision_stage_for("contract_missing"), "needs_attention")
-        self.assertEqual(walker._decision_stage_for("stale"), "needs_eval")
-        self.assertEqual(walker._decision_stage_for("healthy"), "healthy")
+    def test_auto_screens_challengers_before_independent_review(self) -> None:
+        self._approve_contract()
+        candidate_path = self.asset / "candidates/challenger_b.md"
+        candidate_path.write_text("# Alternative demo skill\n", encoding="utf-8")
+        suite = self.asset / "evals/holdout.yaml"
+        suite.write_text('- id: fixture\n  input: "format status"\n', encoding="utf-8")
+        reports = self.home / "reports"
+        baseline = {
+            "total": 3, "passed": 3, "errors": 0, "avg_score": 90.0,
+            "prompt_chars": 500, "avg_latency": 1.0, "budget_verified": True,
+            "budget_limits": {},
+        }
+        champion = {**baseline, "id": "champion"}
+        failed = {**baseline, "id": "challenger_a", "avg_score": 95.0, "passed": 2}
+        viable = {**baseline, "id": "challenger_b", "avg_score": 93.0, "prompt_chars": 300}
 
-        sleep = walker._compute_sleep_test({
+        for mode in ("fast", "strict"):
+            for candidate in (None, viable):
+                with self.subTest(mode=mode, has_viable_candidate=candidate is not None):
+                    summaries = [champion, failed]
+                    if candidate is not None:
+                        summaries.append(candidate)
+
+                    def fake_arena(args):
+                        if args.split == "holdout":
+                            args.arena_run_id = "fixture"
+                            result = {
+                                "run_id": args.arena_run_id, "asset": "demo", "split": "holdout",
+                                "engine": "cli", "summaries": summaries,
+                                "evaluation": {
+                                    "promotion_inputs": promotion._promotion_inputs(self.asset, suite),
+                                    "bundles": {
+                                        "champion": packages.bundle_hashes(self.asset / "SKILL.md"),
+                                        "challenger_b": packages.bundle_hashes(candidate_path),
+                                    },
+                                },
+                            }
+                        else:
+                            result = {"details": [{"case_id": "dev-001", "output": "observed output"}]}
+                        (reports / f"demo-{args.split}-codex-result.json").write_text(
+                            json.dumps(result), encoding="utf-8",
+                        )
+                        return 0
+
+                    with (
+                        mock.patch.object(arena_command, "cmd_arena", side_effect=fake_arena) as arena,
+                        mock.patch.object(review_commands, "cmd_verify", return_value=0) as verify,
+                        mock.patch.object(workspace, "_auto_refresh_dashboard"),
+                        contextlib.redirect_stdout(io.StringIO()) as stdout,
+                    ):
+                        rc = walker.main([
+                            "--home", str(self.home), "auto", "demo", "--mode", mode, "--skip-evolve",
+                        ])
+                    self.assertEqual(rc, 0)
+                    record_path = max((reports / "history" / "auto").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+                    record = json.loads(record_path.read_text(encoding="utf-8"))
+                    self.assertIn("holdout", record["stage_seconds"])
+                    report = (reports / "demo-improvement.md").read_text(encoding="utf-8")
+                    self.assertIn("## 무엇이 개선됐나 (케이스별)", report)
+                    self.assertIn("## 효율 변화", report)
+                    self.assertIn("=== 자동 진화 최종 요약 (결정 1회) ===", stdout.getvalue())
+                    if candidate is None:
+                        self.assertEqual([c.args[0].split for c in arena.call_args_list], ["holdout"])
+                        verify.assert_not_called()
+                        self.assertEqual(record["stages"]["verify"], "skipped")
+                        self.assertEqual(record["verify_status"], "SKIPPED")
+                        self.assertNotIn("dev", record["stage_seconds"])
+                        self.assertNotIn("verify", record["stage_seconds"])
+                        self.assertIn("후속 평가와 독립 검증을 생략한다", stdout.getvalue())
+                        self.assertFalse(record["promote_ok"])
+                    else:
+                        self.assertEqual([c.args[0].split for c in arena.call_args_list], ["holdout", "dev"])
+                        self.assertEqual(arena.call_args.args[0].candidates, "challenger_b")
+                        verify.assert_called_once()
+                        self.assertEqual(verify.call_args.args[0].candidate, "challenger_b")
+                        self.assertEqual(record["verify_status"], "PASS")
+                        self.assertEqual(record["promote_ok"], mode == "fast")
+                        self.assertIn("dev", record["stage_seconds"])
+                        self.assertIn("verify", record["stage_seconds"])
+
+    def test_markdown_briefing_and_asset_reports_generation(self) -> None:
+        self.assertEqual(briefing._decision_stage_for("promote"), "action_ready")
+        self.assertEqual(briefing._decision_stage_for("failed"), "needs_attention")
+        self.assertEqual(briefing._decision_stage_for("contract_missing"), "needs_attention")
+        self.assertEqual(briefing._decision_stage_for("stale"), "needs_eval")
+        self.assertEqual(briefing._decision_stage_for("healthy"), "healthy")
+
+        sleep = briefing._compute_sleep_test({
             "split": "holdout",
             "engine": "cli",
             "summaries": [

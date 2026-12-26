@@ -70,9 +70,9 @@ Eligibility requires:
 2. A holdout run passes every case, with no execution errors.
 3. Existing quality/compression improvement and latency regression criteria pass.
 
-`promote` without `--apply` remains a read-only diff preview, including gate results. `promote --apply` rechecks the gate and requires a matching eligible gate recorded by the latest holdout CLI Arena. Legacy reports, Promptfoo score-only reports, dev-only results, stale inputs/reviews and missing evidence cannot authorize promotion. No bypass flag is provided. Explicit `--apply` remains the human review action; generation and Arena never overwrite the Champion.
+`promote` without `--apply` remains a read-only diff preview, including gate results. Strict promotion uses the latest final CLI evaluation and rechecks the current contract and evidence. Reports with a matching input fingerprint can be reconsidered after an independent review changes. Older gated reports require the original matching review. Promptfoo scores, development results, stale evaluation inputs and missing evidence cannot authorize strict promotion. Explicit `--apply` remains the human review action.
 
-To clear UNVERIFIED, produce real artifacts, independently review all required behavior, save the evidence record, and rerun Arena. Do not manufacture PASS evidence or weaken the contract to improve scores.
+To clear UNVERIFIED, produce real artifacts and use `verify --cli` to independently review required behavior. The briefing and promotion preview use the current review with the saved scores when the input fingerprint still matches. Run Arena again when the evaluation inputs change or when the saved report lacks a fingerprint needed for re-evaluation.
 
 ## Package and budget binding (P0)
 

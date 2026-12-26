@@ -11,6 +11,8 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import walker
+import briefing
+import workflows
 
 TEMPLATE = '- id: dev-001\n  input: "Replace with a representative task input"\n  expected: "Replace with the desired outcome"\n'
 REAL = '- id: dev-002\n  input: "real case"\n  expected: "real outcome"\n'
@@ -25,7 +27,7 @@ class PrepImproveTests(unittest.TestCase):
             dev.write_text("# header\n\n" + TEMPLATE + REAL, encoding="utf-8")
             hold = asset / "evals" / "holdout.yaml"
             hold.write_text(TEMPLATE, encoding="utf-8")
-            notes = walker._prune_placeholder_cases(asset)
+            notes = workflows._prune_placeholder_cases(asset)
             self.assertEqual(len(notes), 1)
             self.assertNotIn("Replace with", dev.read_text(encoding="utf-8"))
             self.assertIn("real case", dev.read_text(encoding="utf-8"))
@@ -45,7 +47,7 @@ class PrepImproveTests(unittest.TestCase):
             "section_diffs": {"challenger_b": [{"heading": "old", "champ_chars": 10, "status": "removed"}]},
             "promotion_gates": {},
         }
-        text = walker._build_improvement_report("demo", rep, "challenger_b")
+        text = briefing._build_improvement_report("demo", rep, "challenger_b")
         self.assertIn("미통과→통과", text)
         self.assertIn("롤백 명령 누락", text)
         self.assertIn("-60.0%", text)
