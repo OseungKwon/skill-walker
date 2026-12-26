@@ -327,6 +327,78 @@ class V04Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             walker.main(["--home", str(pkg_home), "evolve", "pkgdemo", "--tracks", "a", "--cli", "codex"])
 
+    def test_parse_model_targets_with_effort_and_validation(self) -> None:
+        parsed = walker._parse_model_targets(
+            "antigravity:default@low,codex:gpt-5@high,claude:sonnet,default@medium",
+            "antigravity",
+            default_effort="minimal",
+        )
+        self.assertEqual(
+            parsed,
+            [
+                ("antigravity", "", "low"),
+                ("codex", "gpt-5", "high"),
+                ("claude", "sonnet", "minimal"),
+                ("antigravity", "", "medium"),
+            ],
+        )
+        with self.assertRaises(ValueError):
+            walker._parse_model_targets("codex:gpt-5@turbo", "codex")
+
+    def test_run_cli_prompt_forwards_effort_flags(self) -> None:
+        captured: list[tuple[str, list[str]]] = []
+
+        def fake_run(cmd, **_kw):
+            captured.append((cmd[0], list(cmd)))
+            return mock.Mock(returncode=0, stdout="ok\n", stderr="")
+
+        with mock.patch.object(walker, "run_bounded", side_effect=fake_run):
+            walker._run_cli_prompt("claude", "hi", effort="low")
+            walker._run_cli_prompt("codex", "hi", effort="high")
+            walker._run_cli_prompt("antigravity", "hi", effort="medium")
+
+        self.assertEqual(len(captured), 3)
+        self.assertIn("--effort", captured[0][1])
+        self.assertEqual(captured[0][1][captured[0][1].index("--effort") + 1], "low")
+        self.assertIn("model_reasoning_effort=high", captured[1][1])
+        self.assertIn("--effort", captured[2][1])
+        self.assertEqual(captured[2][1][captured[2][1].index("--effort") + 1], "medium")
+
+        with self.assertRaises(ValueError):
+            walker._run_cli_prompt("claude", "hi", effort="invalid")
+
+    def test_arena_candidates_filter_and_effort_matrix_dry_run(self) -> None:
+        holdout = self.asset / "evals" / "holdout.yaml"
+        holdout.write_text('- id: h-001\n  input: "hi"\n  expected: "hello"\n', encoding="utf-8")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = walker.main([
+                "--home", str(self.home),
+                "arena", "demo",
+                "--split", "holdout",
+                "--candidates", "champion,bare",
+                "--models", "antigravity:default@low,antigravity:default@medium",
+                "--dry-run",
+            ])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("antigravity:default@low", out)
+        self.assertIn("antigravity:default@medium", out)
+        self.assertIn("champion", out)
+        self.assertIn("bare", out)
+        self.assertNotIn("challenger_a", out)
+        self.assertIn("생성 4회 + 채점 4회", out)
+
+        rc_bad = walker.main([
+            "--home", str(self.home),
+            "arena", "demo",
+            "--split", "holdout",
+            "--candidates", "champion,nonexistent",
+            "--dry-run",
+        ])
+        self.assertEqual(rc_bad, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

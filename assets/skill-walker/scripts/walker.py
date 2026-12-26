@@ -142,6 +142,7 @@ VALID_KINDS = ("skill", "harness", "rule", "agent")
 VALID_SPLITS = ("dev", "holdout")
 VALID_ENGINES = ("cli", "promptfoo")
 VALID_CLIS = ("claude", "codex", "antigravity")
+VALID_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def _strip_quotes(value: str) -> str:
@@ -640,12 +641,16 @@ def _run_cli_prompt(
     timeout: int = 120,
     isolated: bool = False,
     model: str = "",
+    effort: str = "",
     workspace_files: dict[str, bytes] | None = None,
     artifact_dir: Path | None = None,
     evaluation: bool = False,
     budget: Budget | None = None,
 ) -> tuple[str, float, dict[str, Any]]:
     """Run a single headless prompt via a local authenticated AI CLI and capture token usage."""
+    effort = (effort or "").strip().lower()
+    if effort and effort not in VALID_EFFORTS:
+        raise ValueError(f"Unsupported reasoning effort: {effort!r} (expected one of {', '.join(VALID_EFFORTS)})")
     start = time.monotonic()
     with tempfile.TemporaryDirectory() as tmp_cwd, tempfile.TemporaryDirectory() as tmp_home:
         run_cwd = tmp_cwd if isolated else None
@@ -689,6 +694,8 @@ def _run_cli_prompt(
                     cmd.extend(["--tools", "Read,Glob,Grep", "--permission-mode", "dontAsk"])
             if model:
                 cmd.extend(["--model", model])
+            if effort:
+                cmd.extend(["--effort", effort])
             proc = run_bounded(
                 cmd,
                 input=prompt,
@@ -732,6 +739,8 @@ def _run_cli_prompt(
                 ]
                 if model:
                     cmd.extend(["-m", model])
+                if effort:
+                    cmd.extend(["-c", f"model_reasoning_effort={effort}"])
                 if isolated:
                     cmd.extend(["--ignore-user-config", "--ignore-rules", "--no-subagents"])
                 cmd.extend(["-o", str(out_path), "-"])
@@ -812,6 +821,8 @@ def _run_cli_prompt(
             ]
             if model:
                 cmd.extend(["--model", model])
+            if effort:
+                cmd.extend(["--effort", effort])
             if isolated:
                 cmd.extend(["--no-server", "--sandbox"])
                 if not evaluation:
@@ -1308,6 +1319,7 @@ def _arena_policy(meta, candidate_specs):
 def _eval_one(
     cli_name: str, model: str, cid: str, prefix: str, case: dict[str, str], pricing: dict[str, Any],
     policy: dict[str, Any] | None = None,
+    effort: str = "",
 ) -> dict[str, Any]:
     """Generate + judge a single (candidate × case) pair. Thread-safe (per-call temp dirs)."""
     policy = policy or {}
@@ -1316,7 +1328,7 @@ def _eval_one(
     user_input = case.get("input", "")
     full_prompt = f"{prefix}\n\n---\nUser request:\n{user_input}" if prefix else user_input
     output, latency, usage = _run_cli_prompt(
-        cli_name, full_prompt, timeout=budget.timeout_sec, isolated=True, model=model,
+        cli_name, full_prompt, timeout=budget.timeout_sec, isolated=True, model=model, effort=effort,
         workspace_files=policy.get("bundles", {}).get(cid),
         artifact_dir=policy.get("artifact_dir"), evaluation=True, budget=budget
     )
@@ -1353,13 +1365,21 @@ def _eval_one(
     }
 
 
+def _unpack_eval_job(job: tuple[Any, ...]) -> tuple[str, str, str, str, str, dict[str, str]]:
+    if len(job) == 6:
+        cli, model, effort, cid, prefix, case = job
+        return str(cli), str(model), str(effort), str(cid), str(prefix), case
+    cli, model, cid, prefix, case = job
+    return str(cli), str(model), "", str(cid), str(prefix), case
+
+
 def _run_eval_jobs(
-    jobs: list[tuple[str, str, str, str, dict[str, str]]],
+    jobs: list[tuple[Any, ...]],
     pricing: dict[str, Any],
     max_workers: int,
     policy: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run (cli, model, cid, prefix, case) jobs in parallel; results keep input order."""
+    """Run (cli, model, [effort,] cid, prefix, case) jobs in parallel; results keep input order."""
     results: list[dict[str, Any] | None] = [None] * len(jobs)
     total = len(jobs)
     if not total:
@@ -1371,16 +1391,21 @@ def _run_eval_jobs(
     wall_start = time.monotonic()
     artifact_root = Path(tempfile.mkdtemp(prefix="arena-", dir=_artifact_parent()))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(_eval_one, cli, model, cid, prefix, case, pricing,
-                        {**(policy or {}), "artifact_dir": artifact_root / str(i)}): i
-            for i, (cli, model, cid, prefix, case) in enumerate(jobs)
-        }
+        futures = {}
+        for i, job in enumerate(jobs):
+            cli, model, effort, cid, prefix, case = _unpack_eval_job(job)
+            fut = pool.submit(
+                _eval_one, cli, model, cid, prefix, case, pricing,
+                {**(policy or {}), "artifact_dir": artifact_root / str(i)},
+                effort=effort,
+            )
+            futures[fut] = i
         done = 0
         for fut in as_completed(futures):
             i = futures[fut]
-            cli, model, cid, _prefix, case = jobs[i]
-            label = f"{cli}:{model or 'default'} × {cid} × {case.get('id', 'case')}"
+            cli, model, effort, cid, _prefix, case = _unpack_eval_job(jobs[i])
+            target_tag = f"{cli}:{model or 'default'}" + (f"@{effort}" if effort else "")
+            label = f"{target_tag} × {cid} × {case.get('id', 'case')}"
             try:
                 r = fut.result()
             except Exception as exc:  # noqa: BLE001 - record failure, keep other jobs alive
@@ -1481,9 +1506,11 @@ def _run_arena_cli(
     eval_path: Path,
     cases: list[dict[str, str]],
     candidate_specs: list[tuple[str, str, str, str]],
+    effort: str = "",
 ) -> int:
+    effort_label = f", effort={effort}" if effort else ""
     print(
-        f"Arena: {args.name} (종류={meta.get('kind', 'unknown')}, 평가셋={args.split}, 엔진=cli, cli={cli_name}, 모델={model or 'default'})"
+        f"Arena: {args.name} (종류={meta.get('kind', 'unknown')}, 평가셋={args.split}, 엔진=cli, cli={cli_name}, 모델={model or 'default'}{effort_label})"
     )
     print(f"평가셋 : {eval_path} ({len(cases)}건)")
     print("후보:")
@@ -1494,14 +1521,14 @@ def _run_arena_cli(
 
     if args.dry_run:
         print(
-            f"\n[dry-run] '{cli_name}'(모델={model or 'default'})로 생성 {len(candidate_specs) * len(cases)}회 + 채점 {len(candidate_specs) * len(cases)}회를 실행할 예정이다."
+            f"\n[dry-run] '{cli_name}'(모델={model or 'default'}{effort_label})로 생성 {len(candidate_specs) * len(cases)}회 + 채점 {len(candidate_specs) * len(cases)}회를 실행할 예정이다."
         )
         return 0
 
     captured_contracts = _capture_contracts(args.name, candidate_specs)
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
     jobs = [
-        (cli_name, model, cid, prefix, case)
+        (cli_name, model, effort, cid, prefix, case) if effort else (cli_name, model, cid, prefix, case)
         for cid, _path, _desc, prefix in candidate_specs
         for case in cases
     ]
@@ -1515,13 +1542,16 @@ def _run_arena_cli(
         summaries.append({"id": cid, **_summarize(cand_results, prefix)})
 
     by_id = {s["id"]: s for s in summaries}
-    champ_score = by_id["champion"]["avg_score"]
-    bare_score = by_id["bare"]["avg_score"]
-    delta = champ_score - bare_score
-    if bare_score >= champ_score - 5:
-        verdict = f"SLEEP-TEST WARNING · 대수면 경보 (Bare {bare_score:.1f} vs Champion {champ_score:.1f}, Δ={delta:+.1f}) — 스킬이 과잉 설계됐거나 노후화됐을 수 있다"
+    if "champion" in by_id and "bare" in by_id:
+        champ_score = by_id["champion"]["avg_score"]
+        bare_score = by_id["bare"]["avg_score"]
+        delta = champ_score - bare_score
+        if bare_score >= champ_score - 5:
+            verdict = f"SLEEP-TEST WARNING · 대수면 경보 (Bare {bare_score:.1f} vs Champion {champ_score:.1f}, Δ={delta:+.1f}) — 스킬이 과잉 설계됐거나 노후화됐을 수 있다"
+        else:
+            verdict = f"CHAMPION EFFECTIVE · 스킬 유효 (Champion {champ_score:.1f} vs Bare {bare_score:.1f}, Δ={delta:+.1f})"
     else:
-        verdict = f"CHAMPION EFFECTIVE · 스킬 유효 (Champion {champ_score:.1f} vs Bare {bare_score:.1f}, Δ={delta:+.1f})"
+        verdict = "PARTIAL ARENA · 일부 후보만 실행됨 (대수면 비교에는 champion,bare가 모두 필요하다)"
 
     gates = _gate_summaries(args.name, summaries, candidate_specs, args.split, captured_contracts)
     eligible = [row for row in summaries if row["id"].startswith("challenger_")
@@ -1574,6 +1604,7 @@ def _run_arena_cli(
         "engine": "cli",
         "cli": cli_name,
         "model": model or "default",
+        "effort": effort,
         "resolved_model": resolved_model,
         "model_source": model_source,
         "generated_at": generated_at,
@@ -1639,34 +1670,59 @@ def _run_arena_cli(
     return 0
 
 
-def _parse_model_targets(models_arg: str, default_cli: str) -> list[tuple[str, str]]:
-    """Parse comma-separated matrix targets (`model` or `cli:model`)."""
-    targets: list[tuple[str, str]] = []
+def _parse_model_targets(
+    models_arg: str, default_cli: str, default_effort: str = ""
+) -> list[tuple[str, str, str]]:
+    """Parse comma-separated matrix targets (`[cli:]model[@effort]`)."""
+    targets: list[tuple[str, str, str]] = []
     for raw in models_arg.split(","):
         item = raw.strip()
         if not item:
             continue
+        explicit_effort = ""
+        if "@" in item:
+            item, effort_part = item.rsplit("@", 1)
+            explicit_effort = effort_part.strip().lower()
+            if explicit_effort and explicit_effort not in VALID_EFFORTS:
+                raise ValueError(
+                    f"Unsupported reasoning effort: {explicit_effort!r} (expected one of {', '.join(VALID_EFFORTS)})"
+                )
+        eff = explicit_effort or (default_effort or "").strip().lower()
+        if eff and eff not in VALID_EFFORTS:
+            raise ValueError(
+                f"Unsupported reasoning effort: {eff!r} (expected one of {', '.join(VALID_EFFORTS)})"
+            )
+        item = item.strip()
         if ":" in item:
             cli_part, model_part = item.split(":", 1)
             cli_part = cli_part.strip().lower()
             model_part = model_part.strip()
             if cli_part in VALID_CLIS:
-                targets.append((cli_part, "" if model_part in ("", "default") else model_part))
+                targets.append((cli_part, "" if model_part in ("", "default") else model_part, eff))
                 continue
-        targets.append((default_cli, "" if item == "default" else item))
+        targets.append((default_cli, "" if item in ("", "default") else item, eff))
     return targets
+
+
+def _format_target_label(cli_name: str, model_name: str, effort: str = "") -> str:
+    base = f"{cli_name}:{model_name or 'default'}"
+    return f"{base}@{effort}" if effort else base
 
 
 def _run_arena_matrix(
     args: argparse.Namespace,
     meta: dict[str, Any],
-    targets: list[tuple[str, str]],
+    targets: list[tuple[Any, ...]],
     eval_path: Path,
     cases: list[dict[str, str]],
     candidate_specs: list[tuple[str, str, str, str]],
 ) -> int:
-    total_calls = len(targets) * len(candidate_specs) * len(cases)
-    target_labels = [f"{c}:{m or 'default'}" for c, m in targets]
+    norm_targets = [
+        (str(t[0]), str(t[1]), str(t[2])) if len(t) == 3 else (str(t[0]), str(t[1]), "")
+        for t in targets
+    ]
+    total_calls = len(norm_targets) * len(candidate_specs) * len(cases)
+    target_labels = [_format_target_label(c, m, e) for c, m, e in norm_targets]
     print(
         f"Arena 매트릭스: {args.name} (종류={meta.get('kind', 'unknown')}, 평가셋={args.split}, 대상={', '.join(target_labels)})"
     )
@@ -1677,15 +1733,15 @@ def _run_arena_matrix(
     )
     if args.dry_run:
         print(
-            f"\n[dry-run] 대상 {len(targets)}개에서 생성 {total_calls}회 + 채점 {total_calls}회를 실행할 예정이다."
+            f"\n[dry-run] 대상 {len(norm_targets)}개에서 생성 {total_calls}회 + 채점 {total_calls}회를 실행할 예정이다."
         )
         return 0
 
     captured_contracts = _capture_contracts(args.name, candidate_specs)
     pricing = parse_simple_mapping_yaml(PRICING_PATH)
     jobs = [
-        (cli_name, model_name, cid, prefix, case)
-        for cli_name, model_name in targets
+        (cli_name, model_name, effort, cid, prefix, case) if effort else (cli_name, model_name, cid, prefix, case)
+        for cli_name, model_name, effort in norm_targets
         for cid, _path, _desc, prefix in candidate_specs
         for case in cases
     ]
@@ -1695,11 +1751,11 @@ def _run_arena_matrix(
     details: list[dict[str, Any]] = []
     resolved_models: dict[str, dict[str, str]] = {}
     idx = 0
-    for cli_name, model_name in targets:
-        target_label = f"{cli_name}:{model_name or 'default'}"
+    for cli_name, model_name, effort in norm_targets:
+        target_label = _format_target_label(cli_name, model_name, effort)
         target_slice = results[idx : idx + len(candidate_specs) * len(cases)]
         res_model, res_src = _resolve_cli_model(cli_name, model_name, target_slice)
-        resolved_models[target_label] = {"resolved_model": res_model, "model_source": res_src}
+        resolved_models[target_label] = {"resolved_model": res_model, "model_source": res_src, "effort": effort}
         for cid, _path, _desc, prefix in candidate_specs:
             cand_results = results[idx : idx + len(cases)]
             idx += len(cases)
@@ -1709,6 +1765,7 @@ def _run_arena_matrix(
                         "target": target_label,
                         "cli": cli_name,
                         "model": model_name or "default",
+                        "effort": effort,
                         "resolved_model": res_model,
                         **{k: v for k, v in r.items() if k not in ("tokens", "input", "expected", "rubric")},
                     }
@@ -1720,6 +1777,7 @@ def _run_arena_matrix(
                     "target": target_label,
                     "cli": cli_name,
                     "model": model_name or "default",
+                    "effort": effort,
                     "resolved_model": res_model,
                     "id": cid,
                     **summary,
@@ -1997,6 +2055,7 @@ def cmd_arena(args: argparse.Namespace) -> int:
     engine = args.engine or str(cfg.get("default_engine", "cli"))
     cli_name = args.cli or str(cfg.get("default_cli", "claude"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     provider = args.provider or str(cfg.get("default_provider", "openai:gpt-4.1"))
     bare_model = str(cfg.get("bare_model", provider))
     champion_text = champion_path.read_text(encoding="utf-8")
@@ -2019,14 +2078,28 @@ def cmd_arena(args: argparse.Namespace) -> int:
             candidate_specs.append((entry.parent.name, str(entry), "패키지 후보", entry.read_text(encoding="utf-8")))
         candidate_specs = [spec for spec in candidate_specs if not (spec[0] in packaged and Path(spec[1]).suffix == ".md" and Path(spec[1]).name != "SKILL.md")]
 
+    candidates_arg = (getattr(args, "candidates", "") or "").strip()
+    if candidates_arg:
+        spec_by_id = {spec[0]: spec for spec in candidate_specs}
+        requested = [c.strip() for c in candidates_arg.split(",") if c.strip()]
+        missing = [c for c in requested if c not in spec_by_id]
+        if missing or not requested:
+            available = ", ".join(spec_by_id.keys())
+            print(
+                f"오류: --candidates '{candidates_arg}'에 없는 후보가 포함됐다 ({', '.join(missing) or '빈 목록'}). 사용 가능: {available}",
+                file=sys.stderr,
+            )
+            return 1
+        candidate_specs = [spec_by_id[c] for c in requested]
+
     models_arg = getattr(args, "models", "").strip()
     if engine == "cli" and models_arg:
-        targets = _parse_model_targets(models_arg, cli_name)
+        targets = _parse_model_targets(models_arg, cli_name, default_effort=effort)
         if targets:
             return _run_arena_matrix(args, meta, targets, eval_path, cases, candidate_specs)
 
     if engine == "cli":
-        return _run_arena_cli(args, meta, cli_name, model, eval_path, cases, candidate_specs)
+        return _run_arena_cli(args, meta, cli_name, model, eval_path, cases, candidate_specs, effort=effort)
 
     print("Promptfoo scores are diagnostic only; promotion requires a gated CLI holdout Arena.")
     prompts: list[dict[str, str]] = []
@@ -2122,6 +2195,7 @@ def cmd_radar(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     queries = parse_eval_cases_yaml(RADAR_QUERIES_PATH)
     inbox_lines = _read_inbox_lines()
     latest_path, latest_text = _latest_radar_pattern()
@@ -2166,7 +2240,7 @@ def cmd_radar(args: argparse.Namespace) -> int:
     )
     print(f"  {cli_name}로 조사·정리 중...", flush=True)
     synthesized, elapsed, _ = _run_cli_prompt(
-        cli_name, synth_prompt, timeout=240, isolated=False, model=model
+        cli_name, synth_prompt, timeout=240, isolated=False, model=model, effort=effort
     )
     RADAR_PATTERNS_DIR.mkdir(parents=True, exist_ok=True)
     target_path.write_text(synthesized + "\n", encoding="utf-8")
@@ -2199,6 +2273,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "codex"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     champion_path = _resolve_champion_path(asset_dir, meta)
     if champion_path is None:
         print(f"오류: '{args.name}'의 Champion 파일을 찾을 수 없다", file=sys.stderr)
@@ -2287,7 +2362,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             )
             print("  challenger_a/ 패키지 생성 중 (Track A: 점진 개선)...", flush=True)
             out_a, elapsed_a, _ = _run_cli_prompt(
-                cli_name, prompt_a, timeout=180, isolated=True, model=model
+                cli_name, prompt_a, timeout=180, isolated=True, model=model, effort=effort
             )
             destination_a = candidates_dir / "challenger_a"
             if destination_a.exists():
@@ -2317,7 +2392,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             )
             print("  challenger_a.md 생성 중 (Track A: 점진 개선)...", flush=True)
             out_a, elapsed_a, _ = _run_cli_prompt(
-                cli_name, prompt_a, timeout=180, isolated=True, model=model
+                cli_name, prompt_a, timeout=180, isolated=True, model=model, effort=effort
             )
             path_a = candidates_dir / "challenger_a.md"
             path_a.write_text(out_a + "\n", encoding="utf-8")
@@ -2346,7 +2421,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             'files에는 SKILL.md와 필요한 scripts/, references/ 파일만 포함한다. 예시용 빈 스크립트는 만들지 않는다.'
         )
         out_b, elapsed_b, _ = _run_cli_prompt(
-            cli_name, prompt_b, timeout=180, isolated=True, model=model
+            cli_name, prompt_b, timeout=180, isolated=True, model=model, effort=effort
         )
         destination = candidates_dir / "challenger_b"
         if destination.exists():
@@ -2609,6 +2684,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)
     holdout_stale_days = int(cfg.get("holdout_stale_days", 30) or 30)
     assets = iter_assets()
@@ -2660,7 +2736,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
 
     if not args.skip_radar:
         print("\n=== 1단계: 레이더 ===", flush=True)
-        cmd_radar(argparse.Namespace(cli=cli_name, model=model, topic="", dry_run=False))
+        cmd_radar(argparse.Namespace(cli=cli_name, model=model, effort=effort, topic="", dry_run=False))
 
     briefing_rows: list[dict[str, str]] = []
     now_iso = dt.datetime.now().isoformat(timespec="seconds")
@@ -2675,6 +2751,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
                     tracks=args.tracks,
                     cli=cli_name,
                     model=model,
+                    effort=effort,
                     run_arena=False,
                     dry_run=False,
                 )
@@ -2686,6 +2763,8 @@ def cmd_walk(args: argparse.Namespace) -> int:
                 engine="cli",
                 cli=cli_name,
                 model=model,
+                effort=effort,
+                candidates="",
                 provider="",
                 dry_run=False,
             )
@@ -3283,6 +3362,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(CONFIG_PATH)
     cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     champion_path = _resolve_champion_path(asset_dir, meta)
     if champion_path is None:
         print(f"오류: '{args.name}'의 Champion 파일을 찾을 수 없다", file=sys.stderr)
@@ -3337,7 +3417,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
     )
     print(f"  {cli_name}로 설계 진단 중...", flush=True)
     diagnosis, elapsed, _ = _run_cli_prompt(
-        cli_name, critic_prompt, timeout=180, isolated=True, model=model
+        cli_name, critic_prompt, timeout=180, isolated=True, model=model, effort=effort
     )
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     header = (
@@ -3559,6 +3639,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         cfg = parse_simple_mapping_yaml(CONFIG_PATH)
         cli_name = args.cli
         model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+        effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
         if not evidence_map:
             print("Error: --cli 독립 검증을 실행하려면 최소 1개 이상의 실제 증거 파일(--evidence 또는 --from-arena)이 필요하다.", file=sys.stderr)
             return 2
@@ -3586,7 +3667,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         )
         print(f"  독립 리뷰어({cli_name}, 모델={model or 'default'}) 실행 중...", flush=True)
         raw_out, elapsed, _ = _run_cli_prompt(
-            cli_name, reviewer_prompt, timeout=180, isolated=True, model=model
+            cli_name, reviewer_prompt, timeout=180, isolated=True, model=model, effort=effort
         )
         try:
             req_results = parse_reviewer_json(raw_out, req_ids)
@@ -3648,6 +3729,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--reviewer", default="", help="검토자 식별 문자열 (reviewed_by)")
     p_verify.add_argument("--cli", choices=VALID_CLIS, default="", help="격리된 독립 리뷰어 CLI (미지정 시 UNVERIFIED 스캐폴드 생성)")
     p_verify.add_argument("--model", default="", help="독립 리뷰어 CLI에 넘길 모델")
+    p_verify.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_verify.add_argument("--dry-run", action="store_true", help="실행하지 않고 검증 계획만 보여 준다")
     p_verify.set_defaults(func=cmd_verify)
 
@@ -3683,7 +3765,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_arena.add_argument("--engine", choices=VALID_ENGINES, default="", help="default_engine 대신 쓸 엔진 (cli 또는 promptfoo)")
     p_arena.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI (claude, codex, antigravity)")
     p_arena.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
-    p_arena.add_argument("--models", default="", help="매트릭스 비교 대상, 쉼표 구분 (예: antigravity:default,codex:default)")
+    p_arena.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
+    p_arena.add_argument("--models", default="", help="매트릭스 비교 대상, 쉼표 구분 (예: antigravity:default@low,codex:default@medium)")
+    p_arena.add_argument("--candidates", default="", help="평가할 후보 ID만 쉼표로 제한 (예: champion,bare)")
     p_arena.add_argument("--provider", default="", help="walker.yaml의 default_provider 대신 쓸 프로바이더")
     p_arena.add_argument("--jobs", "-j", type=int, default=0, help=f"생성·채점 병렬 워커 수 (기본 {DEFAULT_JOBS}, 환경변수 SKILL_WALKER_JOBS, 1이면 순차)")
     p_arena.add_argument("--dry-run", action="store_true", help="실행하지 않고 계획만 보여 준다")
@@ -3692,6 +3776,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_radar = sub.add_parser("radar", help="에이전트로 최신 방법론을 조사해 패턴 카드를 갱신한다")
     p_radar.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
     p_radar.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
+    p_radar.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_radar.add_argument("--topic", default="", help="이번 실행에만 추가할 조사 주제")
     p_radar.add_argument("--dry-run", action="store_true", help="CLI를 호출하지 않고 조사 계획만 보여 준다")
     p_radar.set_defaults(func=cmd_radar)
@@ -3701,6 +3786,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_evolve.add_argument("--tracks", default="a,b", help="생성할 Track: a, b, a,b")
     p_evolve.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
     p_evolve.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
+    p_evolve.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_evolve.add_argument("--run-arena", action="store_true", help="후보 생성 직후 holdout Arena를 실행한다")
     p_evolve.add_argument("--dry-run", action="store_true", help="후보를 만들지 않고 계획만 보여 준다")
     p_evolve.set_defaults(func=cmd_evolve)
@@ -3716,6 +3802,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_critic.add_argument("name", help="등록된 자산 이름")
     p_critic.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
     p_critic.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
+    p_critic.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_critic.add_argument("--dry-run", action="store_true", help="CLI를 호출하지 않고 계획만 보여 준다")
     p_critic.set_defaults(func=cmd_critic)
 
@@ -3730,6 +3817,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_walk.add_argument("--tracks", default="a,b", help="진화할 Track: a, b, a,b")
     p_walk.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
     p_walk.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
+    p_walk.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_walk.add_argument("--stale-days", type=int, default=0, help="walker.yaml의 stale_days 대신 쓸 값")
     p_walk.add_argument("--dry-run", action="store_true", help="실행하지 않고 변경 감지 결과만 보여 준다")
     p_walk.set_defaults(func=cmd_walk)

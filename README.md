@@ -106,6 +106,10 @@ python3 scripts/walker.py arena writing --split holdout --cli antigravity
 # 크로스 모델 / 크로스 CLI 매트릭스 비교 (최고 품질 및 최고 가성비 산출)
 python3 scripts/walker.py arena commit-message --split holdout --models antigravity:default,codex:default
 
+# 2단계 프로파일 스윕: 후보를 champion,bare로 고정하고 추론 수준(@effort)만 비교
+python3 scripts/walker.py arena commit-message --split holdout \
+  --candidates champion,bare --models antigravity:default@low,antigravity:default@medium
+
 # 병렬 워커 수 조절 (기본 4, SKILL_WALKER_JOBS 환경변수 가능, -j 1이면 순차)
 python3 scripts/walker.py arena writing -j 8
 
