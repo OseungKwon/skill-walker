@@ -1,0 +1,205 @@
+"""Tests for v0.4 features: contract --init, verify, capture --from-trace, dashboard P0 gates."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import walker
+from contracts import ContractError, check_contract, parse_reviewer_json
+from dashboard import build_dashboard_html
+from traces import TraceError, extract_case_heuristic, load_trace_text
+
+
+class V04Tests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.asset = self.home / "assets" / "demo"
+        (self.asset / "evals").mkdir(parents=True)
+        (self.asset / "candidates").mkdir(parents=True)
+        (self.asset / "references").mkdir(parents=True)
+        (self.home / "reports").mkdir(parents=True)
+        (self.home / "walker.yaml").write_text("default_cli: codex\n", encoding="utf-8")
+        (self.asset / "SKILL.md").write_text("# Demo Skill\nKeep output concise.\n", encoding="utf-8")
+        (self.asset / "meta.yaml").write_text(
+            "name: demo\n"
+            "kind: skill\n"
+            "entry_file: SKILL.md\n"
+            'north_star: "Keep outputs concise and deterministic"\n'
+            "non_goals:\n"
+            '  - "Never invent undocumented flags"\n',
+            encoding="utf-8",
+        )
+        (self.asset / "references" / "spec.md").write_text("# Spec\nMust output JSON.\n", encoding="utf-8")
+        (self.asset / "evals" / "dev.yaml").write_text(
+            '- id: dev-001\n  input: "format status"\n  expected: "Returns compact JSON status"\n',
+            encoding="utf-8",
+        )
+        (self.asset / "candidates" / "challenger_a.md").write_text(
+            "# Demo Skill v2\nReturn compact JSON status.\n", encoding="utf-8"
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_contract_init_creates_unapproved_draft_and_refuses_overwrite(self) -> None:
+        rc = walker.main(["--home", str(self.home), "contract", "demo", "--init"])
+        self.assertEqual(rc, 0)
+        req_path = self.asset / "requirements.json"
+        self.assertTrue(req_path.is_file())
+        data = json.loads(req_path.read_text(encoding="utf-8"))
+        self.assertFalse(data["approved"])
+        self.assertEqual(data["approved_by"], "")
+        self.assertEqual(data["references"], ["references/spec.md"])
+        self.assertGreaterEqual(len(data["requirements"]), 2)
+
+        # Second call without --force must fail
+        rc2 = walker.main(["--home", str(self.home), "contract", "demo", "--init"])
+        self.assertEqual(rc2, 1)
+
+        # With --force succeeds
+        rc3 = walker.main(["--home", str(self.home), "contract", "demo", "--init", "--force"])
+        self.assertEqual(rc3, 0)
+
+    def _approve_contract(self) -> None:
+        walker.main(["--home", str(self.home), "contract", "demo", "--init"])
+        req_path = self.asset / "requirements.json"
+        data = json.loads(req_path.read_text(encoding="utf-8"))
+        data["approved"] = True
+        data["approved_by"] = "tester"
+        req_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def test_verify_scaffold_and_isolated_cli_reviewer(self) -> None:
+        self._approve_contract()
+        ev_file = self.home / "sample_output.json"
+        ev_file.write_text('{"status": "ok"}\n', encoding="utf-8")
+
+        # Scaffold mode writes UNVERIFIED record (exit 2 because not PASS yet)
+        rc = walker.main([
+            "--home", str(self.home), "verify", "demo", "challenger_a",
+            "--evidence", str(ev_file),
+        ])
+        self.assertEqual(rc, 2)
+        ver_path = self.asset / "verification" / "challenger_a.json"
+        self.assertTrue(ver_path.is_file())
+        rec = json.loads(ver_path.read_text(encoding="utf-8"))
+        self.assertTrue(all(v["status"] == "UNVERIFIED" for v in rec["requirements"].values()))
+        self.assertTrue((self.asset / "evidence" / "challenger_a" / "sample_output.json").is_file())
+
+        # Isolated CLI reviewer mode produces PASS record verified by check_contract
+        req_ids = list(rec["requirements"].keys())
+        mock_response = json.dumps({
+            "requirements": {rid: {"status": "PASS", "reason": "Verified in sample_output.json"} for rid in req_ids}
+        })
+        with mock.patch.object(walker, "_run_cli_prompt", return_value=(mock_response, 0.5, {})):
+            rc_cli = walker.main([
+                "--home", str(self.home), "verify", "demo", "challenger_a",
+                "--evidence", str(ev_file), "--cli", "codex",
+            ])
+        self.assertEqual(rc_cli, 0)
+        check = check_contract(self.asset, self.asset / "candidates" / "challenger_a.md", self.asset / "SKILL.md")
+        self.assertEqual(check["status"], "PASS")
+
+    def test_verify_rejects_evals_evidence_and_fenced_reviewer_json(self) -> None:
+        self._approve_contract()
+        bad_ev = self.asset / "evals" / "dev.yaml"
+        rc = walker.main([
+            "--home", str(self.home), "verify", "demo", "challenger_a",
+            "--evidence", str(bad_ev),
+        ])
+        self.assertEqual(rc, 2)
+
+        with self.assertRaises(ContractError):
+            parse_reviewer_json("```json\n{}\n```", ["core-north-star"])
+
+    def test_capture_from_trace_heuristic_and_boundary(self) -> None:
+        trace_file = self.home / "fail.log"
+        trace_file.write_text(
+            "Input: deploy prod without dry-run\n"
+            "Error: skipped confirmation prompt\n"
+            "Expected: Always require explicit confirmation before destructive deploy\n",
+            encoding="utf-8",
+        )
+        rc_dry = walker.main([
+            "--home", str(self.home), "capture", "demo",
+            "--from-trace", str(trace_file), "--dry-run",
+        ])
+        self.assertEqual(rc_dry, 0)
+        rc = walker.main([
+            "--home", str(self.home), "capture", "demo",
+            "--from-trace", str(trace_file),
+        ])
+        self.assertEqual(rc, 0)
+        dev_text = (self.asset / "evals" / "dev.yaml").read_text(encoding="utf-8")
+        self.assertIn("deploy prod without dry-run", dev_text)
+        self.assertIn("Always require explicit confirmation", dev_text)
+
+        # JSONL extraction
+        jsonl = (
+            '{"role":"user","content":"parse invoice PDF"}\n'
+            '{"role":"error","is_error":true,"content":"KeyError: total_amount"}\n'
+        )
+        case = extract_case_heuristic(jsonl)
+        self.assertIn("parse invoice PDF", case["input"])
+        self.assertIn("KeyError", case["expected"])
+
+        # Forbidden holdout trace
+        holdout = self.asset / "evals" / "holdout.yaml"
+        holdout.write_text("- id: h1\n", encoding="utf-8")
+        with self.assertRaises(TraceError):
+            load_trace_text(holdout)
+
+    def test_dashboard_renders_p0_gates_budget_and_artifacts(self) -> None:
+        html = build_dashboard_html(
+            reports=[{
+                "asset": "demo",
+                "split": "holdout",
+                "cli": "codex",
+                "promotion": "BLOCKED: contract UNVERIFIED",
+                "verdict": "HOLD",
+                "summaries": [
+                    {"id": "champion", "avg_score": 85, "passed": 1, "total": 1, "budget_verified": True},
+                    {"id": "challenger_a", "avg_score": 92, "passed": 1, "total": 1, "budget_verified": False},
+                ],
+                "promotion_gates": {
+                    "challenger_a": {
+                        "status": "UNVERIFIED",
+                        "eligible": False,
+                        "reasons": ["Contract UNVERIFIED"],
+                        "requirements": [{"id": "core-north-star", "status": "UNVERIFIED", "reason": "No evidence"}],
+                    }
+                },
+                "details": [{
+                    "case_id": "h-1",
+                    "candidate": "challenger_a",
+                    "score": 92,
+                    "passed": True,
+                    "artifacts": {"out.json": {"path": "/tmp/out.json", "sha256": "abcdef1234567890", "size": 42}},
+                }],
+            }],
+            home_dir=self.home,
+            assets=[{
+                "name": "demo",
+                "kind": "skill",
+                "contract": {"exists": True, "approved": False, "approved_by": "", "requirement_count": 1},
+                "run_indices": [0],
+                "triage_status": "blocked",
+                "triage_reason": "BLOCKED",
+            }],
+        )
+        self.assertIn("renderPromotionGatesPanel", html)
+        self.assertIn("promotion_gates", html)
+        self.assertIn("budget_verified", html)
+        self.assertIn("abcdef1234567890", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

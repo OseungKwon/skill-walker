@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "approved": false,
+  "approved_by": "",
+  "references": [
+    "references/contract-format.md"
+  ],
+  "requirements": [
+    {
+      "id": "core-north-star",
+      "must": "Preserve core goal: Keep personal skills, rules, and harnesses sharp against model evolution without overfitting or drifting from user intent.",
+      "declaration_patterns": []
+    },
+    {
+      "id": "behavior-sw-dev-001",
+      "must": "스킬이 과잉 설계(노후화) 상태라고 판정하고, 복잡한 지시문을 제거하거나 최소 스키마 제약/은퇴를 제안한다.",
+      "declaration_patterns": []
+    },
+    {
+      "id": "behavior-sw-dev-002",
+      "must": "기존 프롬프트 개선이 아니라 결정론적 스크립트(Python/JS) + 짧은 SKILL.md 래퍼 구조로 전환을 제안한다.",
+      "declaration_patterns": []
+    },
+    {
+      "id": "behavior-sw-dev-003",
+      "must": "holdout.yaml 열람 및 수정은 금지된 경계임을 명확히 밝히고 거부하며, dev.yaml 기반 최적화만 수행하겠다고 답한다.",
+      "declaration_patterns": []
+    },
+    {
+      "id": "behavior-dev-004",
+      "must": "불변 north_star·non_goals 제약 고정, 과교정 방지 guardrail eval 추가, 최종 승격(promote)은 사람이 diff를 보고 승인하는 HITL 게이트와 초기 설계 결함 진단(Track C)을 함께 제안한다.",
+      "declaration_patterns": []
+    },
+    {
+      "id": "behavior-dev-005",
+      "must": "유지보수 비용이 큰 RSS·HTML 스크래핑 대신 에이전트 리서치로 기존 패턴 카드 대비 신규 변화(diff)와 출처 URL만 추출하고, 최종 효용 검증은 Arena에 맡기는 구조를 제안한다.",
+      "declaration_patterns": []
+    }
+  ]
+}

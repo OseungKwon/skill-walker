@@ -2,7 +2,7 @@
 name: skill-walker
 description: "등록된 스킬·하네스·룰·에이전트의 노후화를 점검하고 Bare 대조·점진 개선(Track A)·제로베이스 재설계(Track B)·설계 진단(Track C) 후보를 생성·제안하는 메타 하네스. 자산의 진화·압축·리팩토링·은퇴 판정 시 사용한다. 단순 일반 코딩이나 holdout 직접 최적화 요청에는 사용하지 않는다."
 metadata:
-  version: 0.3.0
+  version: 0.4.0
   kind: harness
 ---
 
@@ -74,8 +74,11 @@ metadata:
 WALKER="python3 <이 스킬 폴더>/scripts/walker.py"
 $WALKER setup                                  # 최초 1회: ~/.skill-walker/ 초기화 및 로컬 CLI 자동 감지
 $WALKER list
+$WALKER contract <name> --init                 # meta.yaml·dev.yaml 기반 미승인 계약 초안 생성
 $WALKER contract <name> --candidate challenger_b  # evals 열람 없이 계약·증거 확인
+$WALKER verify <name> challenger_b --from-arena --cli antigravity  # 격리 독립 리뷰어 검증 기록 생성
 $WALKER capture <name> --input "..." --expected "..." --split dev
+$WALKER capture <name> --from-trace fail.log --split dev --dry-run # 실패 트레이스에서 케이스 초안 추출
 $WALKER radar --cli antigravity
 $WALKER evolve <name> --cli antigravity --run-arena
 $WALKER arena <name> --split holdout --cli antigravity
@@ -83,14 +86,11 @@ $WALKER arena <name> --split holdout --models antigravity:default,codex:default
 $WALKER critic <name> --cli antigravity
 $WALKER promote <name> <candidate>             # 변경 내역 미리보기 (--apply로 백업 후 반영)
 $WALKER walk --cli antigravity                  # 변경 감지 기반 순회 브리핑
+$WALKER view --open                            # 승격 게이트·예산·산출물 포함 HTML 대시보드
 ```
 
-## Arena 실행 계약 (P0)
+## Arena 실행 계약 (P0 요약)
 
-- Bare·Champion·후보·judge 모두 임시 작업 디렉터리와 인증 파일만 연결한 환경에서 실행한다. 사용자 설정·플러그인·기존 스킬 디렉터리는 연결하지 않는다. 이 격리는 컨텍스트 오염을 줄이는 조치이며 OS 전체 파일 접근 차단을 뜻하지 않는다.
-- 동일 자산의 `meta.yaml`에 `budget`을 선언한다. 기본값은 `timeout_sec: 120`, `max_input_tokens: 32000`, `max_output_tokens: 4096`, `max_tool_calls: 8`, `max_model_calls: 1`, `max_output_bytes: 262144`이다. `max_model_calls`는 CLI가 보고한 완료 turn 수이며 내부 API 요청 횟수를 뜻하지 않는다.
-- 시간·CLI 로그 크기는 실행 중 제한하고, 지원되는 JSONL 도구/사용량 이벤트에서 초과가 관측되면 프로세스 그룹을 종료한다. 토큰은 CLI가 사용량을 보고한 시점에 검사하므로 이미 소비한 토큰·비용의 사전 차단은 보장하지 않는다. 토큰 추정치·미제공 호출 카운터·예산 초과는 승격 불가다. Codex JSONL 및 init·assistant·result 경계를 갖춘 Claude 호환 JSONL에 turn/tool 카운터 어댑터가 있으며, 다른 형식의 누락된 카운터는 0으로 추정하지 않는다.
-- judge는 매번 별도 격리 프로세스에서 실행한다. `walker.yaml`의 `judge_cli`, `judge_model`로 생성 모델과 다른 채점 모델을 선택할 수 있다. 미설정 시 동일 백엔드·모델을 사용한다. `match: exact` 케이스는 LLM 채점 없이 정확히 비교한다. judge JSON의 score는 0~100 정수, pass는 boolean, reason은 비어 있지 않은 문자열이어야 한다.
-- Track B는 `candidates/challenger_b/SKILL.md`와 실제 `scripts/`, `references/` 파일을 생성한다. `walker-package.json`에 명시된 파일만 평가 환경에 복사하고 전체 파일을 해시로 묶는다. 기존 Champion의 외부 의존성도 이 manifest에 선언해야 패키지 비교에 포함된다.
-- Arena는 실제 생성 산출물을 `reports/artifacts/`에 보관하고 해시를 기록한다. judge에는 산출물 사본을 읽기 전용 평가 컨텍스트로 전달한다. 별도 계약 검토자는 이 실제 산출물을 확인한 뒤 검증 기록을 작성한다.
-- 패키지 승격 미리보기는 코드·참조·manifest의 diff도 포함한다. `promote --apply`는 전체 파일을 백업하고 실패 시 복구한다. 기존 점수 리포트와 검증 기록은 새 예산·패키지 해시를 포함하지 않으므로 재검증이 필요하다.
+- **격리 & 동일 예산**: Bare·Champion·후보·judge는 모두 임시 작업 디렉터리에서 격리 실행하며, `meta.yaml`의 `budget`(시간·토큰·도구/모델 호출·출력 바이트) 초과·추정치·미계측 카운터는 승격을 차단한다.
+- **독립 채점 & 패키지 해시**: judge는 별도 프로세스에서 실행하고(`match: exact`는 결정론적 비교), Track B의 `SKILL.md`·`scripts/`·`references/`는 `walker-package.json` 해시로 묶어 평가·diff·롤백 승격한다.
+- **산출물 증거**: 실제 생성 산출물은 `reports/artifacts/`에 해시와 함께 보관되며, 세부 스키마와 어댑터 규칙은 [계약·검증 명세](references/contract-format.md)를 따른다.

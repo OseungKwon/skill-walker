@@ -30,7 +30,23 @@ from budgets import Budget
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
 from packages import MANIFEST, bundle_files, write_generated_bundle, install_bundle
 from dashboard import build_dashboard_html
-from contracts import ContractError, load_contract, check_contract, promotion_gate, gates_markdown
+from traces import (
+    TraceError,
+    extract_case_heuristic,
+    load_trace_text,
+    parse_trace_extractor_json,
+)
+from contracts import (
+    ContractError,
+    build_verification_record,
+    check_contract,
+    draft_contract,
+    gates_markdown,
+    load_contract,
+    parse_reviewer_json,
+    promotion_gate,
+    stage_evidence_files,
+)
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
 BUNDLED_TEMPLATES_DIR = SKILL_DIR / "templates"
@@ -363,22 +379,66 @@ def cmd_capture(args: argparse.Namespace) -> int:
         print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({ASSETS_DIR})", file=sys.stderr)
         return 1
 
+    inp = (args.input or "").strip()
+    expected = (args.expected or "").strip()
+    rubric = (args.rubric or "").strip()
+    reason = (args.reason or "").strip()
+
+    from_trace = (getattr(args, "from_trace", "") or "").strip()
+    if from_trace:
+        try:
+            trace_text = load_trace_text(Path(from_trace))
+        except TraceError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+        cli_name = (getattr(args, "cli", "") or "").strip()
+        if cli_name:
+            cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+            model = (getattr(args, "model", "") or "").strip() or str(cfg.get("default_model", "")).strip()
+            extract_prompt = (
+                "Extract a single reusable dev evaluation case from the following failure trace.\n"
+                "Respond with RAW JSON ONLY matching:\n"
+                '{"input": "...", "expected": "...", "rubric": "...", "reason": "..."}\n\n'
+                f"## Trace ({Path(from_trace).name})\n{trace_text}\n"
+            )
+            raw_out, _, _ = _run_cli_prompt(cli_name, extract_prompt, timeout=120, isolated=True, model=model)
+            try:
+                extracted = parse_trace_extractor_json(raw_out)
+            except TraceError as exc:
+                print(f"오류: 트레이스 추출 파싱 실패: {exc}", file=sys.stderr)
+                return 1
+        else:
+            extracted = extract_case_heuristic(trace_text)
+        inp = inp or extracted["input"]
+        expected = expected or extracted["expected"]
+        rubric = rubric or extracted["rubric"]
+        reason = reason or extracted["reason"]
+
+    if not inp or not expected:
+        print("오류: --input 과 --expected 를 지정하거나 --from-trace <file> 을 사용하라.", file=sys.stderr)
+        return 1
+
     eval_path = asset_dir / "evals" / f"{args.split}.yaml"
     eval_path.parent.mkdir(parents=True, exist_ok=True)
     existing = parse_eval_cases_yaml(eval_path)
     case_id = _next_case_id(args.split, existing)
-    reason = args.reason or f"Captured via CLI on {dt.date.today().isoformat()}"
-    rubric = args.rubric or "Matches expected behavior accurately and concisely"
+    reason = reason or f"Captured via CLI on {dt.date.today().isoformat()}"
+    rubric = rubric or "Matches expected behavior accurately and concisely"
 
     entry_lines = [
         "",
         f"- id: {case_id}",
-        f"  input: {_yaml_quote(args.input)}",
-        f"  expected: {_yaml_quote(args.expected)}",
+        f"  input: {_yaml_quote(inp)}",
+        f"  expected: {_yaml_quote(expected)}",
         f"  rubric: {_yaml_quote(rubric)}",
         f"  captured_reason: {_yaml_quote(reason)}",
         "",
     ]
+    if getattr(args, "dry_run", False):
+        print(f"[dry-run] {eval_path} 에 추가될 케이스 미리보기:")
+        print("\n".join(entry_lines))
+        return 0
+
     with eval_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(entry_lines))
 
@@ -2994,6 +3054,25 @@ def cmd_view(args: argparse.Namespace) -> int:
                 triage_status = "blind_spot"
                 triage_reason = "등록만 했고 Arena는 아직 실행하지 않았다."
 
+        contract_info: dict[str, Any] = {
+            "exists": False,
+            "approved": False,
+            "approved_by": "",
+            "requirement_count": 0,
+        }
+        req_file = asset_dir / "requirements.json"
+        if req_file.is_file():
+            contract_info["exists"] = True
+            try:
+                raw_req = json.loads(req_file.read_text(encoding="utf-8"))
+                if isinstance(raw_req, dict):
+                    contract_info["approved"] = raw_req.get("approved") is True
+                    contract_info["approved_by"] = str(raw_req.get("approved_by", "")).strip()
+                    reqs = raw_req.get("requirements", [])
+                    contract_info["requirement_count"] = len(reqs) if isinstance(reqs, list) else 0
+            except (OSError, json.JSONDecodeError):
+                pass
+
         assets.append(
             {
                 "name": name,
@@ -3009,6 +3088,7 @@ def cmd_view(args: argparse.Namespace) -> int:
                 "dev_count": dev_count,
                 "holdout_count": holdout_count,
                 "candidates": candidates,
+                "contract": contract_info,
                 "critic": critic,
                 "run_indices": run_indices,
                 "triage_status": triage_status,
@@ -3232,9 +3312,61 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _collect_arena_artifact_paths(asset_name: str, candidate_id: str) -> list[Path]:
+    """Collect saved artifact paths for a candidate from the latest Arena result JSON (no holdout inputs)."""
+    latest = _find_latest_holdout_report(asset_name)
+    if latest is None:
+        return []
+    raw = _load_json_state(latest)
+    if not isinstance(raw, dict):
+        return []
+    results = raw.get("results")
+    if not isinstance(results, list):
+        return []
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for row in results:
+        if not isinstance(row, dict) or str(row.get("candidate", "")) != candidate_id:
+            continue
+        artifacts = row.get("artifacts")
+        if not isinstance(artifacts, dict):
+            continue
+        for rec in artifacts.values():
+            if not isinstance(rec, dict):
+                continue
+            p_str = str(rec.get("path", "")).strip()
+            if not p_str:
+                continue
+            p = Path(p_str).expanduser()
+            if p.is_file():
+                resolved = p.resolve()
+                if resolved not in seen and "evals" not in resolved.parts and resolved.name != "holdout.yaml":
+                    seen.add(resolved)
+                    paths.append(resolved)
+    return paths
+
+
 def cmd_contract(args: argparse.Namespace) -> int:
     asset = ASSETS_DIR / args.name
+    if not asset.is_dir():
+        print(f"Error: asset '{args.name}' not found ({ASSETS_DIR})", file=sys.stderr)
+        return 1
     meta = parse_simple_mapping_yaml(asset / "meta.yaml")
+
+    if getattr(args, "init", False):
+        req_path = asset / "requirements.json"
+        if req_path.exists() and not getattr(args, "force", False):
+            print(f"Error: {req_path} already exists (use --force to overwrite)", file=sys.stderr)
+            return 1
+        dev_path = asset / "evals" / "dev.yaml"
+        dev_cases = parse_eval_cases_yaml(dev_path) if dev_path.is_file() else []
+        draft = draft_contract(asset, meta, dev_cases)
+        req_path.write_text(json.dumps(draft, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"계약 초안(미승인)을 생성했다: {req_path}")
+        print(f"  요구사항 {len(draft['requirements'])}개, 참조 명세 {len(draft['references'])}개")
+        print("  다음 단계: requirements.json을 검토한 뒤 approved=true, approved_by를 기입해 확정하라.")
+        return 0
+
     champion = _resolve_champion_path(asset, meta)
     if not champion:
         print("Error: Champion not found", file=sys.stderr)
@@ -3257,6 +3389,131 @@ def cmd_contract(args: argparse.Namespace) -> int:
     return 0 if all(c["status"] == "PASS" for c in checks.values()) else 2
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    asset = ASSETS_DIR / args.name
+    if not asset.is_dir():
+        print(f"Error: asset '{args.name}' not found ({ASSETS_DIR})", file=sys.stderr)
+        return 1
+    meta = parse_simple_mapping_yaml(asset / "meta.yaml")
+    champion = _resolve_champion_path(asset, meta)
+    if not champion:
+        print("Error: Champion not found", file=sys.stderr)
+        return 1
+
+    cand_id = args.candidate.removesuffix(".md")
+    if cand_id == "champion":
+        candidate_path = champion
+    else:
+        pkg_entry = asset / "candidates" / cand_id / "SKILL.md"
+        file_entry = asset / "candidates" / f"{cand_id}.md"
+        candidate_path = pkg_entry if pkg_entry.is_file() else file_entry if file_entry.is_file() else None
+    if not candidate_path:
+        print(f"Error: candidate '{args.candidate}' not found", file=sys.stderr)
+        return 1
+
+    try:
+        contract, contract_text = load_contract(asset)
+    except ContractError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    sources: list[Path] = [Path(p).expanduser() for p in (args.evidence or [])]
+    if args.from_arena or not sources:
+        for p in _collect_arena_artifact_paths(args.name, cand_id):
+            if p not in sources:
+                sources.append(p)
+
+    verification_path = asset / "verification" / f"{cand_id}.json"
+    print(f"독립 계약 검증 (verify): {args.name} / {cand_id}")
+    print(f"  후보 경로   : {candidate_path}")
+    print(f"  증거 파일   : {len(sources)}개")
+    print(f"  저장 경로   : {verification_path}")
+
+    if args.dry_run:
+        mode = f"independent-cli ({args.cli})" if args.cli else "scaffold (UNVERIFIED)"
+        print(f"  실행 모드   : {mode}")
+        print("\n[dry-run] 검증 기록을 작성하지 않고 계획만 확인했다.")
+        return 0
+
+    try:
+        evidence_map = stage_evidence_files(asset, cand_id, sources)
+    except ContractError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    if not evidence_map:
+        # Include candidate entry file itself only as a fallback placeholder when scaffolding?
+        # No: contract-format.md requires actual evidence files. Warn clearly if empty.
+        print("경고: 스테이징된 증거 파일이 없다. --evidence <path> 또는 --from-arena로 실제 산출물을 지정하라.", file=sys.stderr)
+
+    req_results: dict[str, dict[str, str]] | None = None
+    reviewed_by = (args.reviewer or "").strip()
+
+    if args.cli:
+        cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+        cli_name = args.cli
+        model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+        if not evidence_map:
+            print("Error: --cli 독립 검증을 실행하려면 최소 1개 이상의 실제 증거 파일(--evidence 또는 --from-arena)이 필요하다.", file=sys.stderr)
+            return 2
+        evidence_snippets: list[str] = []
+        for rel, digest in evidence_map.items():
+            full = (asset / rel).resolve()
+            size = full.stat().st_size
+            try:
+                body = full.read_text(encoding="utf-8")[:4000]
+            except UnicodeError:
+                body = f"(binary file, {size} bytes, sha256={digest})"
+            evidence_snippets.append(f"### Evidence: {rel} (sha256={digest[:12]}..., {size} bytes)\n{body}")
+
+        req_ids = [r["id"] for r in contract["requirements"]]
+        reviewer_prompt = (
+            "You are an independent contract verifier for skill-walker.\n"
+            "Inspect the candidate and the actual staged evidence files against every requirement.\n"
+            "Do NOT assume PASS from declaration keywords alone; mark UNVERIFIED if evidence does not prove the requirement, or FAIL if violated.\n"
+            "Respond with RAW JSON ONLY (no markdown fences) matching this exact schema:\n"
+            '{"requirements": {"<id>": {"status": "PASS|FAIL|UNVERIFIED", "reason": "concise concrete evidence-based reason"}}}\n'
+            f"Required IDs: {json.dumps(req_ids, ensure_ascii=False)}\n\n"
+            f"## Contract & References\n{contract_text}\n\n"
+            f"## Candidate ({candidate_path.name})\n{candidate_path.read_text(encoding='utf-8')[:8000]}\n\n"
+            f"## Staged Evidence Files\n" + "\n\n".join(evidence_snippets) + "\n"
+        )
+        print(f"  독립 리뷰어({cli_name}, 모델={model or 'default'}) 실행 중...", flush=True)
+        raw_out, elapsed, _ = _run_cli_prompt(
+            cli_name, reviewer_prompt, timeout=180, isolated=True, model=model
+        )
+        try:
+            req_results = parse_reviewer_json(raw_out, req_ids)
+        except ContractError as exc:
+            print(f"Error: 독립 리뷰어 응답 파싱 실패: {exc}", file=sys.stderr)
+            return 2
+        reviewed_by = reviewed_by or f"independent-cli:{cli_name}:{model or 'default'}"
+        print(f"  독립 리뷰어 완료 [{elapsed:.1f}s]")
+    else:
+        reviewed_by = reviewed_by or "scaffold:pending-human-review"
+
+    try:
+        record = build_verification_record(
+            asset,
+            candidate_path,
+            champion,
+            reviewed_by=reviewed_by,
+            evidence=evidence_map,
+            requirement_results=req_results,
+        )
+    except ContractError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    verification_path.parent.mkdir(parents=True, exist_ok=True)
+    verification_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"검증 기록을 저장했다: {verification_path}")
+
+    check = check_contract(asset, candidate_path, champion)
+    print(gates_markdown({cand_id: check | {"eligible": False}}))
+    return 0 if check["status"] == "PASS" else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="walker",
@@ -3273,7 +3530,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_contract.add_argument("name")
     p_contract.add_argument("--candidate", default="")
     p_contract.add_argument("--output", default="", help="Save contract-check JSON")
+    p_contract.add_argument("--init", action="store_true", help="Generate unapproved requirements.json draft from meta.yaml and dev.yaml")
+    p_contract.add_argument("--force", action="store_true", help="Overwrite existing requirements.json when used with --init")
     p_contract.set_defaults(func=cmd_contract)
+
+    p_verify = sub.add_parser("verify", help="Scaffold or run an isolated independent reviewer to produce verification/<candidate>.json")
+    p_verify.add_argument("name", help="등록된 자산 이름")
+    p_verify.add_argument("candidate", help="후보 이름 (예: challenger_a, challenger_b, champion)")
+    p_verify.add_argument("--evidence", action="append", default=[], help="스테이징·해시할 증거 파일 경로 (복수 지정 가능)")
+    p_verify.add_argument("--from-arena", action="store_true", help="최신 Arena 리포트의 생성 산출물(artifacts)을 자동 수집한다")
+    p_verify.add_argument("--reviewer", default="", help="검토자 식별 문자열 (reviewed_by)")
+    p_verify.add_argument("--cli", choices=VALID_CLIS, default="", help="격리된 독립 리뷰어 CLI (미지정 시 UNVERIFIED 스캐폴드 생성)")
+    p_verify.add_argument("--model", default="", help="독립 리뷰어 CLI에 넘길 모델")
+    p_verify.add_argument("--dry-run", action="store_true", help="실행하지 않고 검증 계획만 보여 준다")
+    p_verify.set_defaults(func=cmd_verify)
 
     p_list = sub.add_parser("list", help="등록된 자산 목록을 보여 준다")
     p_list.set_defaults(func=cmd_list)
@@ -3290,11 +3560,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_cap = sub.add_parser("capture", help="자산 평가셋에 케이스를 추가한다")
     p_cap.add_argument("name", help="등록된 자산 이름")
-    p_cap.add_argument("--input", required=True, help="작업 입력")
-    p_cap.add_argument("--expected", required=True, help="기대 결과")
+    p_cap.add_argument("--input", default="", help="작업 입력 (--from-trace 사용 시 생략 가능)")
+    p_cap.add_argument("--expected", default="", help="기대 결과 (--from-trace 사용 시 생략 가능)")
+    p_cap.add_argument("--from-trace", default="", help="실패 로그/JSON/JSONL 트레이스 파일에서 케이스 초안을 자동 추출한다")
+    p_cap.add_argument("--cli", choices=VALID_CLIS, default="", help="--from-trace 추출에 사용할 격리 CLI (미지정 시 결정론적 휴리스틱 추출)")
+    p_cap.add_argument("--model", default="", help="--from-trace CLI에 넘길 모델")
     p_cap.add_argument("--split", choices=VALID_SPLITS, default="dev")
     p_cap.add_argument("--rubric", default="", help="채점 기준 (선택)")
     p_cap.add_argument("--reason", default="", help="이 케이스를 추가한 이유")
+    p_cap.add_argument("--dry-run", action="store_true", help="evals 파일을 수정하지 않고 추출 결과만 미리 본다")
     p_cap.set_defaults(func=cmd_capture)
 
     p_arena = sub.add_parser("arena", help="Champion·Bare·Challenger를 Arena에서 비교 평가한다")

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 from packages import MANIFEST, bundle_hashes
@@ -177,3 +178,175 @@ def gates_markdown(gates: dict[str, dict[str, Any]]) -> str:
             msg = row['reason'].replace('|', '\\|').replace('\n', ' ')
             lines.append(f"| ↳ {row['id']} | {row['status']} | — | {msg} |")
     return '\n'.join(lines) + '\n'
+
+
+def _slugify_req_id(raw: str, fallback: str) -> str:
+    slug = re.sub(r'[^a-z0-9_-]+', '-', raw.lower()).strip('-_')
+    if not slug or not re.match(r'^[a-z0-9]', slug):
+        slug = fallback
+    return slug[:48]
+
+
+def draft_contract(asset: Path, meta: dict[str, Any], dev_cases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Generate an unapproved requirements.json draft from meta.yaml, references/, and dev.yaml.
+
+    Never reads evals/holdout.yaml. The output always has approved=False for human review.
+    """
+    refs: list[str] = []
+    ref_dir = asset / 'references'
+    if ref_dir.is_dir():
+        ref_root = ref_dir.resolve()
+        for md in sorted(ref_dir.rglob('*.md')):
+            resolved = md.resolve()
+            if resolved.is_file() and resolved.is_relative_to(ref_root) and 'evals' not in resolved.parts:
+                rel = md.relative_to(asset).as_posix()
+                if rel.startswith('references/'):
+                    refs.append(rel)
+
+    requirements: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _add(req_id: str, must: str) -> None:
+        text = ' '.join(str(must).split()).strip()
+        if not text:
+            return
+        base = _slugify_req_id(req_id, f'req-{len(requirements) + 1}')
+        uid = base
+        idx = 2
+        while uid in seen_ids:
+            uid = f'{base[:44]}-{idx}'
+            idx += 1
+        seen_ids.add(uid)
+        requirements.append({'id': uid, 'must': text, 'declaration_patterns': []})
+
+    north_star = str(meta.get('north_star', '')).strip()
+    if north_star:
+        _add('core-north-star', f'Preserve core goal: {north_star}')
+
+    non_goals = meta.get('non_goals', [])
+    if isinstance(non_goals, list):
+        for i, ng in enumerate(non_goals, 1):
+            ng_text = str(ng).strip()
+            if ng_text:
+                _add(f'non-goal-{i}', f'Respect boundary: {ng_text}')
+
+    for i, case in enumerate(dev_cases or [], 1):
+        if len(requirements) >= 8:
+            break
+        expected = str(case.get('expected', '')).strip()
+        case_id = str(case.get('id', f'dev-{i}')).strip()
+        if expected:
+            _add(f'behavior-{case_id}', expected)
+
+    if not requirements:
+        desc = str(meta.get('description', '')).strip() or f'Fulfill observable behavior for {asset.name}'
+        _add('core-behavior', desc)
+
+    return {
+        'schema_version': 1,
+        'approved': False,
+        'approved_by': '',
+        'references': refs,
+        'requirements': requirements,
+    }
+
+
+def stage_evidence_files(asset: Path, candidate_id: str, sources: list[Path]) -> dict[str, str]:
+    """Copy external evidence files under <asset>/evidence/<candidate_id>/ and return relative->sha256 map."""
+    asset_root = asset.resolve()
+    evidence_dir = asset / 'evidence' / candidate_id
+    staged: dict[str, str] = {}
+    used_names: set[str] = set()
+    for src in sources:
+        resolved = src.resolve()
+        if not resolved.is_file():
+            raise ContractError(f'Evidence file not found: {src}')
+        if 'evals' in resolved.parts or resolved.name == 'holdout.yaml':
+            raise ContractError(f'Forbidden evidence path: {src}')
+        if resolved.is_relative_to(asset_root):
+            rel = resolved.relative_to(asset_root).as_posix()
+            if rel.startswith('evals/'):
+                raise ContractError(f'Forbidden evidence path: {rel}')
+            staged[rel] = sha256(resolved)
+        else:
+            evidence_dir.mkdir(parents=True, exist_ok=True)
+            name = resolved.name
+            if name in used_names:
+                stem, suffix = resolved.stem, resolved.suffix
+                idx = 2
+                while f'{stem}-{idx}{suffix}' in used_names:
+                    idx += 1
+                name = f'{stem}-{idx}{suffix}'
+            used_names.add(name)
+            dst = evidence_dir / name
+            shutil.copy2(resolved, dst)
+            rel = dst.resolve().relative_to(asset_root).as_posix()
+            staged[rel] = sha256(dst)
+    return staged
+
+
+def parse_reviewer_json(raw: str, requirement_ids: list[str]) -> dict[str, dict[str, str]]:
+    """Strictly parse independent reviewer JSON output."""
+    text = raw.strip()
+    if text.startswith('```'):
+        raise ContractError('Reviewer output must be raw JSON without markdown fences')
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ContractError(f'Invalid reviewer JSON: {exc}') from exc
+    if not isinstance(data, dict):
+        raise ContractError('Reviewer JSON must be an object')
+    reqs = data.get('requirements', data)
+    if not isinstance(reqs, dict) or set(reqs.keys()) != set(requirement_ids):
+        raise ContractError('Reviewer JSON must cover every requirement ID exactly')
+    parsed: dict[str, dict[str, str]] = {}
+    for rid in requirement_ids:
+        entry = reqs[rid]
+        if not isinstance(entry, dict):
+            raise ContractError(f'Invalid reviewer entry for {rid}')
+        status = entry.get('status')
+        reason = entry.get('reason')
+        if status not in ('PASS', 'FAIL', 'UNVERIFIED'):
+            raise ContractError(f'Invalid status for {rid}: {status}')
+        if not isinstance(reason, str) or not reason.strip():
+            raise ContractError(f'Empty reason for {rid}')
+        parsed[rid] = {'status': status, 'reason': reason.strip()}
+    return parsed
+
+
+def build_verification_record(
+    asset: Path,
+    candidate: Path,
+    champion: Path,
+    reviewed_by: str,
+    evidence: dict[str, str],
+    requirement_results: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build a schema-valid verification record bound to current snapshot and evidence hashes."""
+    if not isinstance(reviewed_by, str) or not reviewed_by.strip():
+        raise ContractError('reviewed_by must be non-empty')
+    contract, _ = load_contract(asset)
+    snap = snapshot(asset, candidate, champion)
+    req_map: dict[str, Any] = {}
+    for req in contract['requirements']:
+        rid = req['id']
+        if requirement_results and rid in requirement_results:
+            res = requirement_results[rid]
+            status = res.get('status', 'UNVERIFIED')
+            reason = str(res.get('reason', '')).strip()
+        else:
+            status = 'UNVERIFIED'
+            reason = 'TODO: inspect candidate artifacts and replace with PASS/FAIL + concrete reason'
+        if status not in ('PASS', 'FAIL', 'UNVERIFIED') or not reason:
+            raise ContractError(f'Invalid requirement result for {rid}')
+        req_map[rid] = {
+            'status': status,
+            'reason': reason,
+            'evidence': dict(evidence),
+        }
+    return {
+        'schema_version': 1,
+        'reviewed_by': reviewed_by.strip(),
+        'snapshot': snap,
+        'requirements': req_map,
+    }

@@ -1884,8 +1884,38 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           const pText = rep.promotion || "";
           const vText = rep.verdict || "";
           if (pText.startsWith("BLOCKED")) {
-            return [{ key: "contract", label: "계약·증거 확인", skill: "/skill-walker " + name + " contract 확인해줘",
-                      cli: cliBase + " contract " + name, tone: "critic", recommended: true }, makeArena(false)];
+            const cInfo = asset.contract || {};
+            const actions = [];
+            if (!cInfo.exists) {
+              actions.push({
+                key: "contract-init",
+                label: "계약 초안 생성",
+                skill: "/skill-walker " + name + " contract --init 으로 계약 초안을 만들어줘",
+                cli: cliBase + " contract " + name + " --init",
+                tone: "critic",
+                recommended: true,
+              });
+            } else {
+              actions.push({
+                key: "contract",
+                label: "계약·증거 확인",
+                skill: "/skill-walker " + name + " contract 확인해줘",
+                cli: cliBase + " contract " + name,
+                tone: "critic",
+                recommended: true,
+              });
+              const firstCand = (asset.candidates && asset.candidates[0]) || "challenger_a";
+              actions.push({
+                key: "verify",
+                label: "독립 검증 (" + firstCand + ")",
+                skill: "/skill-walker " + name + " " + firstCand + " 독립 검증(verify) 실행해줘",
+                cli: cliBase + " verify " + name + " " + firstCand + " --from-arena --cli " + cli,
+                tone: "promote",
+                recommended: false,
+              });
+            }
+            actions.push(makeArena(false));
+            return actions;
           }
           const pm = pText.match(/^PROMOTE\\s+(\\S+)/);
           if (pm) {
@@ -2642,6 +2672,109 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
         return sec;
       }
 
+      function renderPromotionGatesPanel(asset, rep, summaries, details) {
+        const sec = el("section", { class: "panel" });
+        const head = el("div", { class: "panel-head" });
+        head.appendChild(el("h2", { class: "panel-title" }, "승격 게이트 · 동일 예산 · 산출물 증거 (P0)"));
+        const cInfo = asset.contract || {};
+        const cTone = cInfo.approved ? "promote" : (cInfo.exists ? "sleep" : "blind");
+        const cLabel = cInfo.approved
+          ? "계약 승인됨 (" + (cInfo.requirement_count || 0) + "개)"
+          : (cInfo.exists ? "계약 미승인 (" + (cInfo.requirement_count || 0) + "개)" : "계약 미등록");
+        head.appendChild(el("span", { class: "badge " + cTone }, cLabel));
+        sec.appendChild(head);
+
+        const gates = (rep && rep.promotion_gates) ? rep.promotion_gates : null;
+        if (gates && Object.keys(gates).length > 0) {
+          Object.entries(gates).forEach(([cid, gate]) => {
+            const gStatus = String(gate.status || "UNVERIFIED");
+            const gTone = gate.eligible ? "promote" : (gStatus === "FAIL" ? "danger" : "sleep");
+            const row = el("div", { class: "guardrail-strip", style: "margin-bottom:10px;" });
+            const top = el("div", { class: "guardrail-line", style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap;" });
+            top.appendChild(el("strong", { class: "mono" }, cid));
+            top.appendChild(el("span", { class: "badge " + gTone }, gStatus + (gate.eligible ? " · 승격 가능" : " · 승격 차단")));
+            const reasons = Array.isArray(gate.reasons) ? gate.reasons : [];
+            if (reasons.length > 0) {
+              top.appendChild(el("span", { style: "color:var(--text-secondary);font-size:13px;" }, reasons.join(" · ")));
+            }
+            row.appendChild(top);
+
+            const reqs = Array.isArray(gate.requirements) ? gate.requirements : [];
+            if (reqs.length > 0) {
+              const det = el("details", { class: "disclosure subtle" });
+              det.appendChild(el("summary", null, "요구사항 검증 내역 " + reqs.length + "개 보기"));
+              const body = el("div", { class: "disclosure-body" });
+              const ul = el("ul", { class: "non-goal-list" });
+              reqs.forEach(r => {
+                const li = el("li", null);
+                const rTone = r.status === "PASS" ? "promote" : (r.status === "FAIL" ? "danger" : "sleep");
+                li.appendChild(el("span", { class: "badge " + rTone + " mono", style: "margin-right:6px;" }, r.status || "UNVERIFIED"));
+                li.appendChild(el("strong", { class: "mono", style: "margin-right:6px;" }, r.id || "-"));
+                li.appendChild(document.createTextNode(r.reason || ""));
+                ul.appendChild(li);
+              });
+              body.appendChild(ul);
+              det.appendChild(body);
+              row.appendChild(det);
+            }
+            sec.appendChild(row);
+          });
+        } else {
+          sec.appendChild(el("p", { style: "color:var(--text-tertiary);font-size:13px;margin:0 0 10px 0;" },
+            "이 리포트에는 promotion_gates 기록이 없다 (레거시 또는 계약 미검증 리포트)."));
+        }
+
+        // Budget verification summary per candidate
+        const budgetRows = (summaries || []).filter(s => s && s.id !== "bare");
+        if (budgetRows.length > 0) {
+          const bRow = el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;" });
+          budgetRows.forEach(s => {
+            const ok = s.budget_verified === true;
+            const badge = el("span", { class: "badge " + (ok ? "promote" : "sleep") + " mono" },
+              s.id + ": " + (ok ? "예산 검증됨" : "예산 미검증(진단용)"));
+            bRow.appendChild(badge);
+          });
+          sec.appendChild(bRow);
+        }
+
+        // Generated artifacts evidence list
+        const artifactList = [];
+        const seenArt = new Set();
+        (details || []).forEach(d => {
+          const arts = d && d.artifacts;
+          if (!arts || typeof arts !== "object") return;
+          Object.entries(arts).forEach(([aname, rec]) => {
+            if (!rec || typeof rec !== "object") return;
+            const key = (d.candidate || "") + "::" + aname + "::" + (rec.sha256 || "");
+            if (seenArt.has(key)) return;
+            seenArt.add(key);
+            artifactList.push({
+              candidate: d.candidate || "-",
+              case_id: d.case_id || "-",
+              name: aname,
+              size: rec.size || 0,
+              sha256: String(rec.sha256 || "").slice(0, 12),
+              path: rec.path || "",
+            });
+          });
+        });
+        if (artifactList.length > 0) {
+          const det = el("details", { class: "disclosure subtle", style: "margin-top:10px;" });
+          det.appendChild(el("summary", null, "생성 산출물 증거(artifacts) " + artifactList.length + "개 보기"));
+          const body = el("div", { class: "disclosure-body" });
+          const ul = el("ul", { class: "non-goal-list mono" });
+          artifactList.forEach(a => {
+            ul.appendChild(el("li", null,
+              "[" + a.candidate + " / " + a.case_id + "] " + a.name + " (" + a.size + "B, sha256:" + a.sha256 + "...) — " + a.path));
+          });
+          body.appendChild(ul);
+          det.appendChild(body);
+          sec.appendChild(det);
+        }
+
+        return sec;
+      }
+
       function renderDecisionBrief() {
         appEl.className = "page";
         appEl.textContent = "";
@@ -2732,6 +2865,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
           details.forEach(d => { detailMap[d.case_id + "::" + d.candidate] = d; });
 
           appEl.appendChild(renderLiftWeightPanel(rep, summaries, caseIds, detailMap));
+          appEl.appendChild(renderPromotionGatesPanel(asset, rep, summaries, details));
 
           const casesSec = renderDecisiveCases(rep, caseIds, candIds, detailMap, decision.focusCand);
           if (casesSec) appEl.appendChild(casesSec);
