@@ -1,4 +1,4 @@
-"""Thin forwarding shim to the self-contained skill-walker dashboard generator."""
+"""Thin forwarding shim to the self-contained skill-walker Markdown briefing renderer."""
 
 from __future__ import annotations
 
@@ -19,5 +19,7 @@ if _spec is None or _spec.loader is None:
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
-build_dashboard_html = _mod.build_dashboard_html
-__all__ = ["build_dashboard_html"]
+build_briefing_markdown = _mod.build_briefing_markdown
+build_asset_report_markdown = _mod.build_asset_report_markdown
+write_markdown_reports = _mod.write_markdown_reports
+__all__ = ["build_briefing_markdown", "build_asset_report_markdown", "write_markdown_reports"]

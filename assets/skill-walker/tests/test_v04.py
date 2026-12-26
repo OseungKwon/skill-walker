@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import walker
 from contracts import ContractError, check_contract, parse_reviewer_json
-from dashboard import build_dashboard_html
+from dashboard import build_asset_report_markdown, build_briefing_markdown, write_markdown_reports
 from traces import TraceError, extract_case_heuristic, load_trace_text
 
 
@@ -162,47 +162,47 @@ class V04Tests(unittest.TestCase):
             load_trace_text(holdout)
 
     def test_dashboard_renders_p0_gates_budget_and_artifacts(self) -> None:
-        html = build_dashboard_html(
-            reports=[{
-                "asset": "demo",
-                "split": "holdout",
-                "cli": "codex",
-                "promotion": "BLOCKED: contract UNVERIFIED",
-                "verdict": "HOLD",
-                "summaries": [
-                    {"id": "champion", "avg_score": 85, "passed": 1, "total": 1, "budget_verified": True},
-                    {"id": "challenger_a", "avg_score": 92, "passed": 1, "total": 1, "budget_verified": False},
-                ],
-                "promotion_gates": {
-                    "challenger_a": {
-                        "status": "UNVERIFIED",
-                        "eligible": False,
-                        "reasons": ["Contract UNVERIFIED"],
-                        "requirements": [{"id": "core-north-star", "status": "UNVERIFIED", "reason": "No evidence"}],
-                    }
-                },
-                "details": [{
-                    "case_id": "h-1",
-                    "candidate": "challenger_a",
-                    "score": 92,
-                    "passed": True,
-                    "artifacts": {"out.json": {"path": "/tmp/out.json", "sha256": "abcdef1234567890", "size": 42}},
-                }],
+        report = {
+            "asset": "demo",
+            "split": "holdout",
+            "cli": "codex",
+            "promotion": "BLOCKED: contract UNVERIFIED",
+            "verdict": "HOLD",
+            "summaries": [
+                {"id": "champion", "avg_score": 85, "passed": 1, "total": 1, "budget_verified": True},
+                {"id": "challenger_a", "avg_score": 92, "passed": 1, "total": 1, "budget_verified": False},
+            ],
+            "promotion_gates": {
+                "challenger_a": {
+                    "status": "UNVERIFIED",
+                    "eligible": False,
+                    "reasons": ["Contract UNVERIFIED"],
+                    "requirements": [{"id": "core-north-star", "status": "UNVERIFIED", "reason": "No evidence"}],
+                }
+            },
+            "details": [{
+                "case_id": "h-1",
+                "candidate": "challenger_a",
+                "score": 92,
+                "passed": True,
+                "artifacts": {"out.json": {"path": "/tmp/out.json", "sha256": "abcdef1234567890", "size": 42}},
             }],
-            home_dir=self.home,
-            assets=[{
-                "name": "demo",
-                "kind": "skill",
-                "contract": {"exists": True, "approved": False, "approved_by": "", "requirement_count": 1},
-                "run_indices": [0],
-                "triage_status": "blocked",
-                "triage_reason": "BLOCKED",
-            }],
-        )
-        self.assertIn("renderPromotionGatesPanel", html)
-        self.assertIn("promotion_gates", html)
-        self.assertIn("budget_verified", html)
-        self.assertIn("abcdef1234567890", html)
+        }
+        asset = {
+            "name": "demo",
+            "kind": "skill",
+            "gate_mode": "strict",
+            "contract": {"exists": True, "approved": False, "approved_by": "", "requirement_count": 1},
+            "run_indices": [0],
+            "representative": 0,
+            "triage_status": "verify",
+            "triage_reason": "challenger_a · 필수 동작의 독립 검증이 필요합니다.",
+        }
+        md = build_asset_report_markdown(asset, [report], [])
+        self.assertIn("반영 조건 점검", md)
+        self.assertIn("토큰·시간 예산 검증", md)
+        self.assertIn("core-north-star", md)
+        self.assertIn("abcdef123456", md)
 
     def test_holdout_health_status_and_walk_do_not_leak_contents(self) -> None:
         # missing
@@ -517,6 +517,69 @@ class V04Tests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("모드=fast", buf.getvalue())
         self.assertIn("최종 요약 1장", buf.getvalue())
+
+    def test_markdown_briefing_and_asset_reports_generation(self) -> None:
+        self.assertEqual(walker._decision_stage_for("promote"), "action_ready")
+        self.assertEqual(walker._decision_stage_for("failed"), "needs_attention")
+        self.assertEqual(walker._decision_stage_for("contract_missing"), "needs_attention")
+        self.assertEqual(walker._decision_stage_for("stale"), "needs_eval")
+        self.assertEqual(walker._decision_stage_for("healthy"), "healthy")
+
+        sleep = walker._compute_sleep_test({
+            "split": "holdout",
+            "engine": "cli",
+            "summaries": [
+                {"id": "champion", "avg_score": 92.0, "errors": 0},
+                {"id": "bare", "avg_score": 80.0, "errors": 0},
+            ],
+        })
+        self.assertEqual(sleep["status"], "valuable")
+        self.assertEqual(sleep["delta"], 12.0)
+
+        payload = {
+            "home": str(self.home),
+            "walker_script": "/tmp/walker.py",
+            "assets": [{
+                "name": "demo",
+                "kind": "skill",
+                "gate_mode": "fast",
+                "decision_stage": "action_ready",
+                "triage_status": "promote",
+                "triage_reason": "challenger_b · fast 모드 승격 검토 가능",
+                "review_candidate": "challenger_b",
+                "pipeline": [{"key": "meta", "label": "메타", "status": "done"}],
+                "sleep_test": sleep,
+                "run_indices": [],
+                "representative": None,
+            }],
+            "reports": [],
+            "walks": [],
+            "autos": [{
+                "run_id": "auto-1",
+                "kind": "auto",
+                "asset": "demo",
+                "status": "succeeded",
+                "started_at": "2026-12-26T16:00:00+09:00",
+                "stages": {"evolve": "succeeded", "arena": "succeeded", "verify": "succeeded"},
+                "best_candidate": "challenger_b",
+            }],
+            "radar": {"last_pattern_file": "2026-12-26.md", "last_radar_at": "2026-12-26T01:00:00", "cli": "antigravity"},
+            "promotions": [],
+            "schedule": {"connected": False, "provider": "", "entries": [], "recommended_cron": "0 9 * * 1-5 walker"},
+        }
+        briefing_md = build_briefing_markdown(payload)
+        self.assertIn("# skill-walker brief", briefing_md)
+        self.assertIn("승격 검토 준비 완료", briefing_md)
+        self.assertIn("+12.0점", briefing_md)
+        self.assertIn("자동 진화 성공", briefing_md)
+        self.assertNotIn("python3 /tmp/walker.py", briefing_md)
+
+        reports_dir = self.home / "reports"
+        briefing_path, asset_paths = write_markdown_reports(payload, reports_dir)
+        self.assertTrue(briefing_path.is_file())
+        self.assertIn("demo", asset_paths)
+        self.assertTrue(asset_paths["demo"].is_file())
+        self.assertIn("# `demo`", asset_paths["demo"].read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

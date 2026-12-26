@@ -38,7 +38,8 @@ from cache import (
 )
 from execution import BudgetExceeded, run_bounded, TOOL_TYPES
 from packages import MANIFEST, bundle_files, bundle_hashes, write_generated_bundle, install_bundle
-from dashboard import build_dashboard_html, serve_dashboard
+from dashboard import write_markdown_reports
+from portfolio import DEFAULT_DISCOVER_DIRS, analyze_portfolio
 from traces import (
     TraceError,
     extract_case_heuristic,
@@ -427,6 +428,183 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _discover_dirs_from_config(cfg: dict[str, Any], cli_paths: list[str] | None = None) -> list[str]:
+    if cli_paths:
+        return [p for p in cli_paths if str(p).strip()]
+    disc_cfg = cfg.get("discover")
+    if isinstance(disc_cfg, dict) and isinstance(disc_cfg.get("paths"), list):
+        paths = [str(p).strip() for p in disc_cfg["paths"] if str(p).strip()]
+        if paths:
+            return paths
+    if isinstance(cfg.get("discover_paths"), list):
+        paths = [str(p).strip() for p in cfg["discover_paths"] if str(p).strip()]
+        if paths:
+            return paths
+    return list(DEFAULT_DISCOVER_DIRS)
+
+
+def _registered_asset_metas() -> list[dict[str, Any]]:
+    metas: list[dict[str, Any]] = []
+    for asset_dir in iter_assets():
+        meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
+        metas.append(
+            {
+                "name": asset_dir.name,
+                "kind": str(meta.get("kind", "skill")),
+                "description": str(meta.get("description", "")),
+                "source_path": str(meta.get("source_path", "")),
+            }
+        )
+    return metas
+
+
+def _register_discovered_skills(unregistered: list[dict[str, Any]], *, dry_run: bool = False) -> list[str]:
+    registered_names: list[str] = []
+    if not unregistered:
+        return registered_names
+    if not TEMPLATE_DIR.exists():
+        print(f"오류: 템플릿 디렉터리가 없다 ({TEMPLATE_DIR})", file=sys.stderr)
+        return registered_names
+
+    for item in unregistered:
+        slug = str(item.get("slug") or item.get("name") or "").strip()
+        if not slug or not re.match(r"^[a-z0-9][a-z0-9_-]*$", slug):
+            continue
+        target = ASSETS_DIR / slug
+        if target.exists():
+            continue
+        registered_names.append(slug)
+        if dry_run:
+            continue
+        shutil.copytree(TEMPLATE_DIR, target)
+        meta_path = target / "meta.yaml"
+        meta_text = meta_path.read_text(encoding="utf-8")
+        source_path = str(item.get("source_path") or f"assets/{slug}/SKILL.md")
+        description = str(item.get("description") or f"{slug} skill").replace("\n", " ").strip()
+        if len(description) > 220:
+            description = description[:217].rstrip() + "..."
+        meta_text = (
+            meta_text.replace("__NAME__", slug)
+            .replace("__KIND__", str(item.get("kind") or "skill"))
+            .replace("__DESCRIPTION__", description.replace('"', '\\"'))
+            .replace("__SOURCE_PATH__", source_path.replace('"', '\\"'))
+        )
+        meta_path.write_text(meta_text, encoding="utf-8")
+        skill_placeholder = target / "SKILL.md"
+        if not skill_placeholder.exists():
+            skill_placeholder.write_text(f"# {slug}\n\n{description}\n", encoding="utf-8")
+    return registered_names
+
+
+def _print_portfolio_summary(portfolio: dict[str, Any]) -> None:
+    summary = portfolio.get("summary") or {}
+    scanned = portfolio.get("scanned_dirs") or []
+    print(
+        f"포트폴리오 진단: 전체 {summary.get('active_skills', 0)}개 활성 스킬 "
+        f"(등록 {summary.get('registered_count', 0)}, 미등록 {summary.get('unregistered_count', 0)}, "
+        f"원본 누락 {summary.get('missing_source_count', 0)})"
+    )
+    if scanned:
+        print(f"스캔 경로: {', '.join(scanned)}")
+    print(
+        f"매 턴 상주 설명 합계: ~{summary.get('total_desc_tokens', 0):,}토큰 · "
+        f"호출 시 로드 본문 합계: ~{summary.get('total_body_tokens', 0):,}토큰"
+    )
+
+    unreg = portfolio.get("unregistered") or []
+    if unreg:
+        print("\n[미등록 로컬 스킬]")
+        _print_table(
+            ["스킬", "줄수", "추정토큰", "경로"],
+            [
+                [s["name"], str(s["lines"]), f"~{s['body_tokens']:,}", s["source_path"]]
+                for s in unreg
+            ],
+        )
+
+    missing = portfolio.get("missing_sources") or []
+    if missing:
+        print("\n[원본 파일 누락 (은퇴/정리 후보)]")
+        _print_table(
+            ["자산", "기존 경로"],
+            [[m["name"], m["source_path"] or "-"] for m in missing],
+        )
+
+    dups = portfolio.get("duplicate_copies") or []
+    if dups:
+        print("\n[동일 스킬 중복 복사본 (경로 간 드리프트)]")
+        _print_table(
+            ["스킬", "내용 일치", "기준 경로", "중복 경로"],
+            [
+                [
+                    d["name"],
+                    "불일치(드리프트)" if d["content_differs"] else "동일(심볼릭링크 권장)",
+                    d["primary_path"],
+                    d["duplicate_path"],
+                ]
+                for d in dups
+            ],
+        )
+
+    collisions = portfolio.get("collisions") or []
+    if collisions:
+        print("\n[스킬 간 트리거 충돌·중복 의심]")
+        _print_table(
+            ["스킬 A", "스킬 B", "위험도", "유사도", "겹치는 핵심어"],
+            [
+                [
+                    c["skill_a"],
+                    c["skill_b"],
+                    "높음" if c["severity"] == "high" else "보통",
+                    f"{c['score']:.2f}",
+                    ", ".join(c["shared_terms"][:6]),
+                ]
+                for c in collisions
+            ],
+        )
+
+    bloated = portfolio.get("bloated") or []
+    if bloated:
+        print("\n[비대화 / 다이어트 후보]")
+        _print_table(
+            ["스킬", "상태", "사유"],
+            [
+                [
+                    b["name"],
+                    "등록" if b["status"] == "registered" else "미등록",
+                    ", ".join(b["reasons"]),
+                ]
+                for b in bloated
+            ],
+        )
+
+
+def cmd_discover(args: argparse.Namespace) -> int:
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    search_dirs = _discover_dirs_from_config(cfg, getattr(args, "paths", None))
+    portfolio = analyze_portfolio(search_dirs, _registered_asset_metas())
+
+    if getattr(args, "json_out", False):
+        print(json.dumps(portfolio, ensure_ascii=False, indent=2))
+        return 0
+
+    _print_portfolio_summary(portfolio)
+
+    unreg = portfolio.get("unregistered") or []
+    if getattr(args, "register", False):
+        added = _register_discovered_skills(unreg, dry_run=bool(getattr(args, "dry_run", False)))
+        if not added:
+            print("\n새로 편입할 미등록 스킬이 없다.")
+        elif getattr(args, "dry_run", False):
+            print(f"\n[dry-run] 자동 편입 예정 ({len(added)}개): {', '.join(added)}")
+        else:
+            print(f"\n미등록 스킬 {len(added)}개를 자동 편입했다: {', '.join(added)}")
+            _auto_refresh_dashboard()
+    elif unreg:
+        print(f"\n팁: '{WALKER_CMD} discover --register'로 미등록 스킬 {len(unreg)}개를 한 번에 편입할 수 있다.")
+    return 0
+
+
 def cmd_capture(args: argparse.Namespace) -> int:
     asset_dir = ASSETS_DIR / args.name
     if not asset_dir.is_dir():
@@ -507,8 +685,11 @@ def _resolve_champion_path(asset_dir: Path, meta: dict[str, Any]) -> Path | None
         candidate = Path(src).expanduser()
         if not candidate.is_absolute():
             candidate = ROOT_DIR / candidate
-        if candidate.is_file():
-            return candidate.resolve()
+        try:
+            if candidate.is_file():
+                return candidate.resolve()
+        except OSError:
+            pass
 
     entry_file = str(meta.get("entry_file", "SKILL.md")).strip()
     fallback = asset_dir / entry_file
@@ -3009,10 +3190,30 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         return 0
 
     candidates_dir.mkdir(parents=True, exist_ok=True)
+    archive_existing = bool(getattr(args, "archive_existing", False))
+
+    def _archive_candidate_dir(cand_dir: Path) -> None:
+        archive_root = candidates_dir / "_archive"
+        archive_root.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        dest = archive_root / f"{stamp}-{cand_dir.name}"
+        suffix = 1
+        while dest.exists():
+            dest = archive_root / f"{stamp}-{cand_dir.name}-{suffix}"
+            suffix += 1
+        cand_dir.rename(dest)
+        print(f"  기존 후보 아카이브: {cand_dir.name} → _archive/{dest.name}", flush=True)
+
     if "a" in tracks and champion_is_package and (candidates_dir / "challenger_a").exists():
-        raise ValueError("Package candidate already exists; archive it before regenerating")
+        if archive_existing:
+            _archive_candidate_dir(candidates_dir / "challenger_a")
+        else:
+            raise ValueError("Package candidate already exists; archive it before regenerating")
     if "b" in tracks and (candidates_dir / "challenger_b").exists():
-        raise ValueError("Package candidate already exists; archive it before regenerating")
+        if archive_existing:
+            _archive_candidate_dir(candidates_dir / "challenger_b")
+        else:
+            raise ValueError("Package candidate already exists; archive it before regenerating")
 
     def _run_track_a() -> tuple[Path, int, float]:
         if champion_is_package:
@@ -3029,6 +3230,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
                 "규칙:\n"
                 "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
                 "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
+                "- 강압적 금지 문구(ALWAYS/NEVER) 나열보다 규칙의 이유(Why)를 짧게 설명해 일반화력을 높이고, description에는 실제 사용자 발화 맥락과 비트리거 경계를 명확히 담는다.\n"
                 "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
                 "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
                 "- 출력은 마크다운 펜스 없이 JSON 객체만: "
@@ -3059,6 +3261,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             "규칙:\n"
             "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
             "- 중복되거나 장황한 규칙을 과감히 압축한다 (땜질식 예외 추가 금지).\n"
+            "- 강압적 금지 문구(ALWAYS/NEVER) 나열보다 규칙의 이유(Why)를 짧게 설명해 일반화력을 높이고, description에는 실제 사용자 발화 맥락과 비트리거 경계를 명확히 담는다.\n"
             "- dev.yaml의 실패 포인트와 요구사항을 놓치지 않게 핵심 원칙만 선명하게 남긴다.\n"
             "- evals/holdout.yaml은 절대 추측하거나 참조하지 않는다.\n"
             "- 설명 문구 없이 바로 실행에 쓸 수 있는 최종 마크다운 본문만 출력한다.\n\n"
@@ -3084,6 +3287,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
             "규칙:\n"
             "- meta.yaml의 north_star와 non_goals는 불변 제약이다. 압축이나 dev 점수 상승을 위해 절대 위반하지 않는다.\n"
             "- 장황한 매뉴얼 대신 핵심 규칙·체크리스트·결정 기준 위주로 훨씬 짧고 강력하게 설계한다.\n"
+            "- 강압적 금지 문구(ALWAYS/NEVER) 나열보다 규칙의 이유(Why)를 짧게 설명해 일반화력을 높이고, 상세 명세는 references/로, description에는 실제 사용자 발화 맥락과 비트리거 경계를 명확히 담는다.\n"
             "- 코드/스크립트로 분리하는 것이 유리하면 실제 실행 가능한 scripts/ 파일을 포함한다. SKILL.md에서 상대 경로로 실행 방법을 지시한다.\n"
             "- 사실을 지어내지 말고 dev.yaml 요구사항을 모두 충족하도록 설계한다.\n"
             "- 설명 문구 없이 바로 실행에 쓸 수 있는 최종 마크다운 본문만 출력한다.\n\n"
@@ -3239,6 +3443,42 @@ def cmd_auto(args: argparse.Namespace) -> int:
         print("\n[dry-run] 실제 호출 없이 파이프라인 계획만 확인했다.")
         return 0
 
+    for _n in _prep_asset(asset_dir):
+        print(f"  [사전 정리] {_n}")
+
+    run_id = _history_id()
+    now_iso = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    auto_record: dict[str, Any] = {
+        "run_id": run_id,
+        "kind": "auto",
+        "asset": args.name,
+        "mode": mode,
+        "tracks": tracks,
+        "cli": cli_name,
+        "model": model,
+        "effort": effort,
+        "started_at": now_iso,
+        "status": "running",
+        "stages": {
+            "evolve": "skipped" if getattr(args, "skip_evolve", False) else "pending",
+            "arena": "pending",
+            "verify": "skipped" if getattr(args, "skip_verify", False) else "pending",
+        },
+        "best_candidate": "",
+        "verify_status": "SKIPPED",
+        "promote_ok": False,
+        "reason": "",
+        "arena_run_id": "",
+    }
+    _write_history("auto", run_id, auto_record)
+
+    def _finish_auto(status: str, reason: str = "") -> None:
+        auto_record["status"] = status
+        if reason:
+            auto_record["reason"] = reason
+        auto_record["finished_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        _write_history("auto", run_id, auto_record)
+
     # Step 1: evolve (skip only when candidate already exists and caller passes --skip-evolve)
     if not getattr(args, "skip_evolve", False):
         evolve_ns = argparse.Namespace(
@@ -3250,9 +3490,22 @@ def cmd_auto(args: argparse.Namespace) -> int:
             run_arena=False,
             dry_run=False,
             mode=mode,
+            archive_existing=True,
         )
-        rc = cmd_evolve(evolve_ns)
+        try:
+            rc = cmd_evolve(evolve_ns)
+        except Exception as exc:
+            err_msg = str(exc)
+            print(f"오류: 후보 생성(evolve) 중 예외 발생: {err_msg}", file=sys.stderr)
+            if "authentication required" in err_msg.lower():
+                print("안내: CLI 인증이 필요합니다. 로컬 터미널에서 로그인 상태를 확인하고 일반 권한으로 실행하세요.", file=sys.stderr)
+            auto_record["stages"]["evolve"] = "failed"
+            _finish_auto("failed", f"후보 생성(evolve) 오류: {err_msg[:240]}")
+            return 1
+        auto_record["stages"]["evolve"] = "succeeded" if rc == 0 else "failed"
+        _write_history("auto", run_id, auto_record)
         if rc != 0:
+            _finish_auto("failed", "후보 생성(evolve) 실패")
             return rc
 
     # Step 2: holdout Arena
@@ -3265,6 +3518,8 @@ def cmd_auto(args: argparse.Namespace) -> int:
         effort=effort,
         models="",
         candidates="",
+        provider="",
+        jobs=0,
         parallel=8,
         batch_judge=4,
         no_cache=False,
@@ -3276,23 +3531,39 @@ def cmd_auto(args: argparse.Namespace) -> int:
         no_judge=False,
         allow_tools=None,
     )
-    rc = cmd_arena(arena_ns)
+    try:
+        rc = cmd_arena(arena_ns)
+    except Exception as exc:
+        err_msg = str(exc)
+        print(f"오류: holdout Arena 중 예외 발생: {err_msg}", file=sys.stderr)
+        auto_record["stages"]["arena"] = "failed"
+        _finish_auto("failed", f"holdout Arena 오류: {err_msg[:240]}")
+        return 1
+    auto_record["stages"]["arena"] = "succeeded" if rc == 0 else "failed"
+    auto_record["arena_run_id"] = str(getattr(arena_ns, "arena_run_id", "") or "")
+    _write_history("auto", run_id, auto_record)
     if rc != 0:
+        _finish_auto("failed", "holdout Arena 실행 실패")
         return rc
 
     latest_report = _find_latest_holdout_report(args.name)
     if latest_report is None:
         print("오류: holdout Arena 리포트를 찾을 수 없다.", file=sys.stderr)
+        _finish_auto("failed", "holdout Arena 리포트 누락")
         return 1
     rep = json.loads(latest_report.read_text(encoding="utf-8"))
+    if not auto_record["arena_run_id"] and rep.get("run_id"):
+        auto_record["arena_run_id"] = str(rep["run_id"])
     by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
     champ_row = by_id.get("champion")
     challengers = [s for s in rep.get("summaries", []) if str(s.get("id", "")).startswith("challenger_")]
     if not challengers:
         print("\n[요약] 비교할 challenger 후보가 없다.")
+        _finish_auto("succeeded", "비교할 challenger 후보 없음")
         return 0
     best = max(challengers, key=lambda s: (s.get("avg_score", 0.0), -s.get("prompt_chars", 0)))
     best_id = str(best["id"])
+    auto_record["best_candidate"] = best_id
 
     # Step 3: automatic dev evidence extraction + verify (best candidate only)
     verify_status = "SKIPPED"
@@ -3308,6 +3579,8 @@ def cmd_auto(args: argparse.Namespace) -> int:
                 effort=effort,
                 models="",
                 candidates=best_id,
+                provider="",
+                jobs=0,
                 parallel=8,
                 batch_judge=4,
                 no_cache=False,
@@ -3319,7 +3592,12 @@ def cmd_auto(args: argparse.Namespace) -> int:
                 no_judge=False,
                 allow_tools=None,
             )
-            if cmd_arena(dev_ns) == 0:
+            try:
+                dev_rc = cmd_arena(dev_ns)
+            except Exception as exc:
+                print(f"오류: dev Arena 중 예외 발생: {exc}", file=sys.stderr)
+                dev_rc = 1
+            if dev_rc == 0:
                 dev_rep_path = REPORTS_DIR / f"{args.name}-dev-{cli_name}-result.json"
                 if dev_rep_path.is_file():
                     dev_rep = json.loads(dev_rep_path.read_text(encoding="utf-8"))
@@ -3339,14 +3617,23 @@ def cmd_auto(args: argparse.Namespace) -> int:
                         evidence=[str(ev_path)],
                         from_arena=False,
                         init=False,
+                        reviewer="",
+                        dry_run=False,
                         cli=cli_name,
                         model=model,
                         effort=effort,
                     )
-                    v_rc = cmd_verify(verify_ns)
+                    try:
+                        v_rc = cmd_verify(verify_ns)
+                    except Exception as exc:
+                        print(f"오류: 독립 검증(verify) 중 예외 발생: {exc}", file=sys.stderr)
+                        v_rc = 1
                     verify_status = "PASS" if v_rc == 0 else "UNVERIFIED"
+            auto_record["stages"]["verify"] = "succeeded" if verify_status == "PASS" else "failed"
         else:
             verify_status = "NO_CONTRACT"
+            auto_record["stages"]["verify"] = "skipped"
+    auto_record["verify_status"] = verify_status
 
     # Step 4: Single final decision card
     if mode == "fast":
@@ -3354,6 +3641,8 @@ def cmd_auto(args: argparse.Namespace) -> int:
     else:
         ok = (verify_status == "PASS" and rep.get("promotion_gates", {}).get(best_id, {}).get("eligible") is True)
         reason = "PASS (strict)" if ok else "BLOCKED (strict 게이트 미충족)"
+    auto_record["promote_ok"] = bool(ok)
+    _finish_auto("succeeded", reason)
 
     c_score = float(champ_row.get("avg_score", 0.0)) if champ_row else 0.0
     c_chars = int(champ_row.get("prompt_chars", 0)) if champ_row else 0
@@ -3369,6 +3658,188 @@ def cmd_auto(args: argparse.Namespace) -> int:
         print(f"  적용 명령 : {WALKER_CMD} promote {args.name} {best_id} --mode {mode} --apply")
     else:
         print(f"  미리보기  : {WALKER_CMD} promote {args.name} {best_id} --mode {mode}")
+    try:
+        _imp = _build_improvement_report(args.name, rep, best_id)
+        if _imp:
+            (REPORTS_DIR / f"{args.name}-improvement.md").write_text(_imp, encoding="utf-8")
+            print("\n=== 무엇이 개선됐나 ===")
+            print(_imp)
+    except Exception as exc:  # report must never break the pipeline
+        print(f"안내: 개선 리포트 생성 실패: {exc}", file=sys.stderr)
+    _auto_refresh_dashboard()
+    return 0
+
+
+
+_PLACEHOLDER_MARK = "Replace with"
+
+
+def _split_eval_blocks(text: str) -> tuple[str, list[str]]:
+    """Split an eval YAML list into (header, blocks) without reformatting content."""
+    lines = text.splitlines(keepends=True)
+    header: list[str] = []
+    blocks: list[list[str]] = []
+    for ln in lines:
+        if ln.startswith("- id:"):
+            blocks.append([ln])
+        elif blocks:
+            blocks[-1].append(ln)
+        else:
+            header.append(ln)
+    return "".join(header), ["".join(b) for b in blocks]
+
+
+def _prune_placeholder_cases(asset_dir: Path) -> list[str]:
+    """Remove untouched template cases once at least one real case exists in the split."""
+    notes: list[str] = []
+    for split in ("dev", "holdout"):
+        path = asset_dir / "evals" / f"{split}.yaml"
+        if not path.is_file():
+            continue
+        header, blocks = _split_eval_blocks(path.read_text(encoding="utf-8"))
+        real = [b for b in blocks if _PLACEHOLDER_MARK not in b]
+        if not real or len(real) == len(blocks):
+            continue
+        path.write_text(header + "".join(real), encoding="utf-8")
+        notes.append(f"{split}: 미작성 템플릿 케이스 {len(blocks) - len(real)}건 자동 제거 (실제 케이스 {len(real)}건 유지)")
+    return notes
+
+
+def _sync_stub_entry(asset_dir: Path, meta: dict[str, Any]) -> list[str]:
+    """If the registered SKILL.md is only a discover stub, copy the live champion body in."""
+    notes: list[str] = []
+    entry = asset_dir / str(meta.get("entry_file", "SKILL.md"))
+    champ = _resolve_champion_path(asset_dir, meta)
+    live = _find_live_skill_file(str(meta.get("name", asset_dir.name)))
+    if entry.is_file() and entry.stat().st_size < 400 and live and live.is_file() and live.stat().st_size > entry.stat().st_size:
+        entry.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
+        notes.append(f"등록 자산 본문이 스텁이라 실제 스킬({live})에서 자동 동기화")
+    if (champ is None or not champ.is_file()) and live and live.is_file():
+        notes.append(f"source_path 접근 불가 → 실제 스킬 파일 사용 권장: {live}")
+    return notes
+
+
+def _find_live_skill_file(name: str) -> Path | None:
+    for base in DEFAULT_DISCOVER_DIRS:
+        cand = Path(str(base)).expanduser() / name / "SKILL.md"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _prep_asset(asset_dir: Path) -> list[str]:
+    meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml") if (asset_dir / "meta.yaml").is_file() else {}
+    notes = _sync_stub_entry(asset_dir, meta) + _prune_placeholder_cases(asset_dir)
+    req = asset_dir / "requirements.json"
+    if req.is_file():
+        try:
+            if not json.loads(req.read_text(encoding="utf-8")).get("approved"):
+                notes.append("필수 규칙 미승인: 초안 확인 후 승인 필요 (유일한 사람 확인 지점)")
+        except (OSError, ValueError):
+            pass
+    return notes
+
+
+def cmd_prep(args: argparse.Namespace) -> int:
+    asset_dir = ASSETS_DIR / args.name
+    if not asset_dir.is_dir():
+        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({ASSETS_DIR})", file=sys.stderr)
+        return 1
+    notes = _prep_asset(asset_dir)
+    print(f"사전 정리 (prep): {args.name}")
+    for n in notes or ["정리할 항목 없음"]:
+        print(f"  - {n}")
+    return 0
+
+
+def _short(text: str, limit: int = 90) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _build_improvement_report(asset: str, rep: dict[str, Any], cand_id: str) -> str:
+    sums = {str(s.get("id")): s for s in rep.get("summaries", [])}
+    champ, cand = sums.get("champion"), sums.get(cand_id)
+    if not champ or not cand:
+        return ""
+    details = rep.get("details", [])
+    by_case: dict[str, dict[str, dict[str, Any]]] = {}
+    for d in details:
+        by_case.setdefault(str(d.get("case_id")), {})[str(d.get("candidate"))] = d
+    improved, regressed, same = [], [], []
+    for cid, row in sorted(by_case.items()):
+        a, b = row.get("champion"), row.get(cand_id)
+        if not a or not b:
+            continue
+        delta = float(b.get("score", 0)) - float(a.get("score", 0))
+        item = (cid, a, b, delta)
+        (improved if delta > 0 else regressed if delta < 0 else same).append(item)
+
+    def pct(new: float, old: float) -> str:
+        return f"{(new - old) / old * 100:+.1f}%" if old else "-"
+
+    lines = [f"# {asset} 개선 결과: champion → {cand_id}", ""]
+    lines.append("## 한 줄 결론")
+    gains = []
+    if improved:
+        gains.append(f"실제 케이스 {len(improved)}건에서 점수 상승")
+    if cand["prompt_chars"] < champ["prompt_chars"]:
+        gains.append(f"규칙 길이 {pct(cand['prompt_chars'], champ['prompt_chars'])}")
+    if cand.get("avg_tokens", 0) < champ.get("avg_tokens", 0):
+        gains.append(f"평균 토큰 {pct(cand['avg_tokens'], champ['avg_tokens'])}")
+    lines.append(f"**{', '.join(gains) if gains else '유의미한 개선 없음'}** (점수 {champ['avg_score']:.1f} → {cand['avg_score']:.1f}, 통과 {champ['passed']}/{champ['total']} → {cand['passed']}/{cand['total']})")
+    lines += ["", "## 무엇이 개선됐나 (케이스별)"]
+    if not improved:
+        lines.append("- 점수가 오른 케이스 없음")
+    for cid, a, b, delta in improved:
+        lines.append(f"- **{cid}** {a['score']} → {b['score']} ({delta:+.0f}점, {'미통과→통과' if (not a.get('pass') and b.get('pass')) else '통과 유지'})")
+        lines.append(f"  - 입력: {_short(b.get('input', ''))}")
+        lines.append(f"  - 이전 문제: {_short(a.get('reason', ''), 140)}")
+        lines.append(f"  - 지금: {_short(b.get('reason', ''), 140)}")
+    if regressed:
+        lines += ["", "## 후퇴한 케이스 (주의)"]
+        for cid, a, b, delta in regressed:
+            lines.append(f"- **{cid}** {a['score']} → {b['score']} ({delta:+.0f}점): {_short(b.get('reason', ''), 140)}")
+    if same:
+        lines += ["", f"## 변화 없음: {', '.join(c for c, *_ in same)}"]
+    lines += ["", "## 효율 변화", "| 항목 | champion | " + cand_id + " | 변화 |", "| :-- | --: | --: | --: |"]
+    for label, key, fmt in (("규칙 길이(자)", "prompt_chars", "{:.0f}"), ("평균 토큰", "avg_tokens", "{:.0f}"), ("평균 지연(초)", "avg_latency", "{:.1f}"), ("추정 비용($)", "total_cost_usd", "{:.4f}")):
+        o, n = float(champ.get(key, 0) or 0), float(cand.get(key, 0) or 0)
+        lines.append(f"| {label} | {fmt.format(o)} | {fmt.format(n)} | {pct(n, o)} |")
+    removed = [x for x in rep.get("section_diffs", {}).get(cand_id, []) if x.get("status") == "removed"]
+    added = [x for x in rep.get("section_diffs", {}).get(cand_id, []) if x.get("status") == "added"]
+    if removed:
+        lines += ["", "## 빠진 내용 확인 필요 (제목 변경·병합 포함, 필수 규칙 밖 동작이 사라지지 않았는지 사람이 1회 확인)"]
+        lines.append(f"- 기존 섹션 {len(removed)}개 → 새 섹션 {len(added)}개로 재구성")
+        for x in removed:
+            lines.append(f"  - 삭제/개편: {x.get('heading')} ({x.get('champ_chars')}자)")
+    if abs(float(cand["avg_score"]) - float(champ["avg_score"])) < 1e-9:
+        lines += ["", "> 참고: 점수가 동점이므로 이번 개선의 핵심은 점수가 아니라 효율(길이·토큰) 및 필수 규칙 유지입니다. 평가셋이 포화되면 더 어려운 케이스 추가를 권장합니다."]
+    gate = rep.get("promotion_gates", {}).get(cand_id, {})
+    reqs = gate.get("requirements", [])
+    if reqs:
+        lines += ["", "## 지켜야 할 필수 규칙 (유지 확인)"]
+        for r in reqs:
+            lines.append(f"- [{r.get('status')}] `{r.get('id')}`")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_improve(args: argparse.Namespace) -> int:
+    cli_name = args.cli or str(parse_simple_mapping_yaml(CONFIG_PATH).get("default_cli", "antigravity"))
+    path = REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-result.json"
+    if not path.is_file():
+        print(f"오류: Arena 결과가 없다 ({path}). 먼저 arena를 실행한다.", file=sys.stderr)
+        return 1
+    rep = json.loads(path.read_text(encoding="utf-8"))
+    cand = args.candidate or next((s["id"] for s in rep.get("summaries", []) if s["id"] not in ("champion", "bare")), "")
+    text = _build_improvement_report(args.name, rep, cand)
+    if not text:
+        print("오류: champion과 후보가 모두 포함된 Arena 결과가 필요하다.", file=sys.stderr)
+        return 1
+    out = REPORTS_DIR / f"{args.name}-improvement.md"
+    out.write_text(text, encoding="utf-8")
+    print(text)
+    print(f"저장: {out}")
     return 0
 
 
@@ -3612,6 +4083,21 @@ def cmd_walk(args: argparse.Namespace) -> int:
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)
     holdout_stale_days = int(cfg.get("holdout_stale_days", 30) or 30)
+
+    if not getattr(args, "no_discover", False):
+        search_dirs = _discover_dirs_from_config(cfg)
+        portfolio = analyze_portfolio(search_dirs, _registered_asset_metas())
+        unreg = portfolio.get("unregistered") or []
+        if unreg:
+            added = _register_discovered_skills(unreg, dry_run=bool(args.dry_run))
+            if added:
+                prefix = "[dry-run] 자동 편입 예정" if args.dry_run else "미등록 로컬 스킬 자동 편입"
+                print(f"{prefix} ({len(added)}개): {', '.join(added)}")
+        collisions = portfolio.get("collisions") or []
+        if collisions:
+            high_cnt = sum(1 for c in collisions if c["severity"] == "high")
+            print(f"포트폴리오 진단: 트리거 충돌 의심 {len(collisions)}쌍 (높음 {high_cnt}쌍)")
+
     assets = iter_assets()
     if not assets:
         print(f"등록된 자산이 없다 ({ASSETS_DIR}).")
@@ -3687,7 +4173,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
         if not args.arena_only:
             item["evolve"] = _walk_stage(cmd_evolve, argparse.Namespace(
                 name=name, tracks=args.tracks, cli=cli_name, model=model, effort=effort,
-                run_arena=False, dry_run=False,
+                run_arena=False, dry_run=False, archive_existing=True,
             ))
         arena_args = argparse.Namespace(
             name=name, split="holdout", engine="cli", cli=cli_name, model=model, effort=effort,
@@ -3942,9 +4428,9 @@ def _parse_critic_report(path: Path) -> dict[str, Any]:
 
 
 def _auto_refresh_dashboard() -> None:
-    """Silently refresh reports/dashboard.html after arena/walk runs."""
+    """Silently refresh reports/BRIEFING.md and per-asset Markdown reports after runs."""
     try:
-        ns = argparse.Namespace(name="", output="", open=False, serve=False, port=0)
+        ns = argparse.Namespace(name="", output="", open=False, print_md=False)
         cmd_view(ns)
     except Exception:
         pass
@@ -4027,21 +4513,121 @@ def _dashboard_decision(report, asset_dir, champion, candidates, contract, holdo
     return "healthy", "현재 평가에서 승격을 권고하는 후보가 없습니다.", ""
 
 
-def cmd_view(args: argparse.Namespace) -> int:
+def _decision_stage_for(triage_status: str) -> str:
+    """Map granular triage statuses into 4 crisp operator decision stages."""
+    if triage_status == "promote":
+        return "action_ready"
+    if triage_status in ("failed", "rework", "contract", "contract_missing", "verify", "budget", "sleep", "critic"):
+        return "needs_attention"
+    if triage_status in ("stale", "legacy", "blind_spot"):
+        return "needs_eval"
+    return "healthy"
+
+
+def _compute_sleep_test(report: dict[str, Any] | None) -> dict[str, Any]:
+    """Compute Bare-vs-Champion value signal for the dashboard."""
+    if not report or report.get("split") != "holdout" or report.get("engine") != "cli":
+        return {"status": "unmeasured", "delta": None, "champion": None, "bare": None}
+    rows = {row.get("id"): row for row in (report.get("summaries") or []) if isinstance(row, dict)}
+    champ = rows.get("champion")
+    bare = rows.get("bare")
+    if not champ or not bare or champ.get("errors") or bare.get("errors"):
+        return {"status": "unmeasured", "delta": None, "champion": None, "bare": None}
+    try:
+        c_score = float(champ["avg_score"])
+        b_score = float(bare["avg_score"])
+    except (KeyError, TypeError, ValueError):
+        return {"status": "unmeasured", "delta": None, "champion": None, "bare": None}
+    delta = round(c_score - b_score, 2)
+    if delta < 0:
+        status = "underperforming"
+    elif delta <= 2.0 or str(report.get("verdict", "")).startswith("SLEEP-TEST WARNING"):
+        status = "near_bare"
+    else:
+        status = "valuable"
+    return {"status": status, "delta": delta, "champion": round(c_score, 2), "bare": round(b_score, 2)}
+
+
+def _build_asset_pipeline(
+    meta_ok: bool,
+    dev_count: int,
+    holdout_exists: bool,
+    candidates: list[str],
+    latest_run: dict[str, Any] | None,
+    triage_status: str,
+    contract_info: dict[str, Any],
+    gate_mode: str,
+) -> list[dict[str, str]]:
+    """Return 5-step lifecycle progress for an asset."""
+    s1 = "done" if meta_ok else "pending"
+    s2 = "done" if (holdout_exists and dev_count > 0) else ("warn" if (holdout_exists or dev_count > 0) else "pending")
+    s3 = "done" if candidates else "pending"
+    if latest_run:
+        rows = {r.get("id"): r for r in (latest_run.get("summaries") or []) if isinstance(r, dict)}
+        has_err = any(rows.get(cid, {}).get("errors") for cid in ("champion", "bare"))
+        s4 = "fail" if has_err else ("warn" if triage_status in ("stale", "legacy", "failed") else "done")
+    else:
+        s4 = "pending"
+    if triage_status == "promote":
+        s5 = "done"
+    elif triage_status in ("failed", "rework"):
+        s5 = "fail"
+    elif triage_status in ("contract", "contract_missing", "verify", "budget"):
+        s5 = "warn" if gate_mode == "strict" else "pending"
+    elif triage_status == "healthy" and latest_run:
+        s5 = "done"
+    else:
+        s5 = "pending"
+    return [
+        {"key": "meta", "label": "메타", "status": s1},
+        {"key": "evals", "label": "평가셋", "status": s2},
+        {"key": "evolve", "label": "후보", "status": s3},
+        {"key": "arena", "label": "Arena", "status": s4},
+        {"key": "gate", "label": "승격", "status": s5},
+    ]
+
+
+def _detect_schedule_status() -> dict[str, Any]:
+    """Inspect local launchd/crontab for connected skill-walker automation schedules."""
+    entries: list[dict[str, str]] = []
+    launch_dir = Path.home() / "Library" / "LaunchAgents"
+    if launch_dir.is_dir():
+        for plist in sorted(launch_dir.glob("*.plist")):
+            name_lower = plist.name.lower()
+            if "skill-walker" in name_lower or "skill_walker" in name_lower:
+                entries.append({"provider": "launchd", "name": plist.name, "detail": str(plist)})
+    try:
+        proc = subprocess.run(
+            ["crontab", "-l"], capture_output=True, text=True, timeout=2, check=False,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if "walker.py" in stripped or "skill-walker" in stripped:
+                    entries.append({"provider": "cron", "name": "crontab", "detail": stripped})
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "connected": len(entries) > 0,
+        "provider": entries[0]["provider"] if entries else "",
+        "entries": entries,
+        "recommended_cron": f"0 9 * * 1-5 python3 {Path(__file__).resolve()} walk --cli antigravity",
+    }
+
+
+def _collect_dashboard_payload(
+    initial_asset: str = "",
+    base_dir: Path | None = None,
+) -> tuple[dict[str, Any], set[str]]:
+    """Collect all assets, reports, automation runs, radar, promotions, and schedule state."""
     current_files = sorted(
         REPORTS_DIR.glob("*-result.json"), key=lambda path: path.stat().st_mtime, reverse=True,
     )
     history_files = sorted((REPORTS_DIR / "history" / "arena").glob("*.json"), reverse=True)
     result_files = current_files + history_files
-
     asset_dirs = iter_assets()
-    if not result_files and not asset_dirs:
-        print(
-            f"{HOME_DIR}에 Arena 결과도 등록된 자산도 없다. "
-            f"먼저 '{WALKER_CMD} init <name>' 또는 '{WALKER_CMD} arena <name>'을 실행한다.",
-            file=sys.stderr,
-        )
-        return 1
 
     reports: list[dict[str, Any]] = []
     seen_runs: set[str] = set()
@@ -4055,9 +4641,7 @@ def cmd_view(args: argparse.Namespace) -> int:
         if run_id:
             seen_runs.add(run_id)
         data = _dashboard_report(raw)
-        data["report_file"] = rf.name
-        if run_id:
-            data["report_file"] = f"{run_id}.json"
+        data["report_file"] = f"{run_id}.json" if run_id else rf.name
         data["updated_at"] = data.get("generated_at") or dt.datetime.fromtimestamp(
             rf.stat().st_mtime
         ).isoformat(timespec="minutes")
@@ -4066,7 +4650,6 @@ def cmd_view(args: argparse.Namespace) -> int:
         data["case_count"] = (data.get("run_meta") or {}).get("case_count") or max(
             (row.get("total", 0) for row in data["summaries"]), default=0,
         )
-
         reports.append(data)
 
     def evaluation_time(report: dict[str, Any]) -> float:
@@ -4084,6 +4667,7 @@ def cmd_view(args: argparse.Namespace) -> int:
         meta = parse_simple_mapping_yaml(meta_path)
         name = str(meta.get("name") or asset_dir.name).strip()
         seen_assets.add(name)
+        gate_mode = _resolve_gate_mode(meta, "", default="strict")
 
         champ_path = _resolve_champion_path(asset_dir, meta)
         champ_chars = 0
@@ -4146,10 +4730,49 @@ def cmd_view(args: argparse.Namespace) -> int:
             holdout_path, critic, critic_mtime,
         )
 
+        # Evaluate fast-mode candidate readiness alongside strict triage so users can compare both
+        fast_gate: dict[str, Any] = {"eligible": False, "candidate": "", "reason": "", "badges": []}
+        if latest_run:
+            rows_map = {r.get("id"): r for r in (latest_run.get("summaries") or []) if isinstance(r, dict)}
+            c_row = rows_map.get("champion")
+            cands = sorted(
+                (r for cid, r in rows_map.items() if str(cid).startswith("challenger_")),
+                key=lambda r: (float(r.get("avg_score", 0.0) or 0.0), -int(r.get("prompt_chars", 0) or 0)),
+                reverse=True,
+            )
+            if c_row and cands:
+                top_cand = cands[0]
+                top_id = str(top_cand.get("id", ""))
+                g_status = str(((latest_run.get("promotion_gates") or {}).get(top_id) or {}).get("status", "UNVERIFIED"))
+                f_ok, f_reason, f_badges = _evaluate_fast_gate(c_row, top_cand, g_status)
+                fast_gate = {
+                    "eligible": f_ok,
+                    "candidate": top_id,
+                    "reason": f_reason,
+                    "badges": f_badges,
+                }
+                if gate_mode == "fast" and f_ok and triage_status in ("contract", "contract_missing", "verify", "budget"):
+                    triage_status = "promote"
+                    triage_reason = f"{top_id} · fast 모드 승격 검토 가능"
+                    review_candidate = top_id
+
+        sleep_test = _compute_sleep_test(latest_run)
+        pipeline = _build_asset_pipeline(
+            meta_ok=meta_path.is_file(),
+            dev_count=dev_count,
+            holdout_exists=holdout_exists,
+            candidates=list(candidates),
+            latest_run=latest_run,
+            triage_status=triage_status,
+            contract_info=contract_info,
+            gate_mode=gate_mode,
+        )
+
         assets.append(
             {
                 "name": name,
                 "kind": str(meta.get("kind", "skill")).strip(),
+                "gate_mode": gate_mode,
                 "description": str(meta.get("description", "")).strip(),
                 "source_path": str(meta.get("source_path", "")).strip(),
                 "north_star": str(meta.get("north_star", "")).strip(),
@@ -4169,6 +4792,10 @@ def cmd_view(args: argparse.Namespace) -> int:
                 "run_indices": run_indices,
                 "triage_status": triage_status,
                 "triage_reason": triage_reason,
+                "decision_stage": _decision_stage_for(triage_status),
+                "fast_gate": fast_gate,
+                "sleep_test": sleep_test,
+                "pipeline": pipeline,
             }
         )
 
@@ -4179,10 +4806,12 @@ def cmd_view(args: argparse.Namespace) -> int:
         seen_assets.add(rname)
         related = [i for i, report in enumerate(reports) if report["asset"] == rname]
         representative = next((i for i in related if _representative_holdout(reports[i])), None)
+        latest_run = reports[representative] if representative is not None else None
         assets.append(
             {
                 "name": rname,
                 "kind": "skill",
+                "gate_mode": "strict",
                 "description": "",
                 "source_path": "",
                 "north_star": "",
@@ -4192,28 +4821,25 @@ def cmd_view(args: argparse.Namespace) -> int:
                 "champion_chars": 0,
                 "champion_lines": 0,
                 "dev_count": 0,
-                "holdout_count": reports[representative]["case_count"] if representative is not None else None,
+                "holdout_count": latest_run["case_count"] if latest_run is not None else None,
                 "holdout_exists": None,
                 "candidates": [],
                 "critic": None,
                 "representative": representative,
+                "review_candidate": "",
+                "contract": {"exists": False, "approved": False, "approved_by": "", "requirement_count": 0},
                 "run_indices": related,
                 "triage_status": "archived",
                 "triage_reason": "현재 등록 자산을 찾을 수 없습니다.",
+                "decision_stage": "healthy",
+                "fast_gate": {"eligible": False, "candidate": "", "reason": "", "badges": []},
+                "sleep_test": _compute_sleep_test(latest_run),
+                "pipeline": [],
             }
         )
 
-    if not reports and not assets:
-        print(f"{HOME_DIR}에 읽을 수 있는 Arena 결과(JSON)나 자산이 없다.", file=sys.stderr)
-        return 1
-
-    initial_asset = (args.name or "").strip()
-    out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "dashboard.html")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    # Serve only the dev artifacts referenced by this dashboard.
-    base_dir = out_path.parent.resolve()
-    artifact_dir = (REPORTS_DIR / "artifacts").resolve()
     previews: set[str] = set()
+    resolved_base = (base_dir or REPORTS_DIR).resolve()
     for rep in reports:
         for d in rep.get("details") or []:
             if not isinstance(d, dict) or not isinstance(d.get("artifacts"), dict):
@@ -4223,13 +4849,19 @@ def cmd_view(args: argparse.Namespace) -> int:
                     continue
                 try:
                     ap = Path(str(rec["path"])).expanduser().resolve()
-                    if ap.is_file() and ap.is_relative_to(base_dir):
-                        rec["rel_url"] = ap.relative_to(base_dir).as_posix()
+                    if ap.is_file() and ap.is_relative_to(resolved_base):
+                        rel = ap.relative_to(resolved_base).as_posix()
+                        rec["rel_url"] = rel
+                        previews.add(rel)
                 except (OSError, ValueError):
                     pass
 
     walks = [
         record for path in sorted((REPORTS_DIR / "history" / "walk").glob("*.json"), reverse=True)[:30]
+        if (record := _load_json_state(path))
+    ]
+    autos = [
+        record for path in sorted((REPORTS_DIR / "history" / "auto").glob("*.json"), reverse=True)[:30]
         if (record := _load_json_state(path))
     ]
     radar = _load_json_state(RADAR_STATE_PATH)
@@ -4238,20 +4870,73 @@ def cmd_view(args: argparse.Namespace) -> int:
         event for path in sorted((REPORTS_DIR / "history" / "promotion").glob("*.json"))
         if (event := _load_json_state(path))
     ]
-    html = build_dashboard_html(
-        reports, HOME_DIR, assets=assets, initial_asset=initial_asset,
-        walker_script=str(Path(__file__).resolve()), walks=walks, radar=latest_radar, promotions=promotions,
+    schedule = _detect_schedule_status()
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    judge_cfg = cfg.get("judge") if isinstance(cfg.get("judge"), dict) else {}
+    default_cli = str(cfg.get("default_cli") or "antigravity")
+    default_model = str(cfg.get("default_model") or "").strip()
+    default_effort = str(cfg.get("default_effort") or "").strip()
+    config_summary = {
+        "default_cli": default_cli,
+        "default_model": default_model or "미지정 (CLI 기본)",
+        "default_effort": default_effort or "기본",
+        "judge_cli": str(judge_cfg.get("cli") or "").strip() or default_cli,
+        "judge_model": str(judge_cfg.get("model") or "").strip() or default_model or "생성 모델과 동일",
+        "judge_effort": str(judge_cfg.get("effort") or "").strip() or "low",
+        "default_jobs": int(cfg.get("default_jobs") or DEFAULT_JOBS),
+        "stale_days": int(cfg.get("stale_days") or 14),
+    }
+    portfolio = analyze_portfolio(_discover_dirs_from_config(cfg), _registered_asset_metas())
+    payload = {
+        "home": str(HOME_DIR),
+        "initial_asset": initial_asset,
+        "walker_script": str(Path(__file__).resolve()),
+        "config": config_summary,
+        "assets": assets,
+        "reports": reports,
+        "walks": walks,
+        "autos": autos,
+        "radar": latest_radar,
+        "promotions": promotions,
+        "schedule": schedule,
+        "portfolio": portfolio,
+    }
+    return payload, previews
+
+
+def cmd_view(args: argparse.Namespace) -> int:
+    initial_asset = (args.name or "").strip()
+    out_path = Path(args.output).expanduser().resolve() if args.output else (REPORTS_DIR / "BRIEFING.md")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload, _previews = _collect_dashboard_payload(initial_asset=initial_asset, base_dir=out_path.parent)
+    if not payload["reports"] and not payload["assets"]:
+        print(
+            f"{HOME_DIR}에 Arena 결과도 등록된 자산도 없다. "
+            f"먼저 '{WALKER_CMD} init <name>' 또는 '{WALKER_CMD} arena <name>'을 실행한다.",
+            file=sys.stderr,
+        )
+        return 1
+
+    briefing_path, asset_paths = write_markdown_reports(
+        payload,
+        REPORTS_DIR,
+        output_path=out_path,
     )
-    out_path.write_text(html, encoding="utf-8")
+    target_path = asset_paths.get(initial_asset, briefing_path) if initial_asset else briefing_path
+    if initial_asset and initial_asset not in asset_paths:
+        print(f"경고: 자산 '{initial_asset}'을 찾을 수 없어 전체 브리핑을 표시한다.", file=sys.stderr)
 
     print(
-        f"대시보드를 생성했다: {out_path} (자산 {len(assets)}개, 리포트 {len(reports)}개)"
+        f"운영 브리핑을 생성했다: {briefing_path} (자산 {len(payload['assets'])}개, 리포트 {len(payload['reports'])}개)"
     )
-    if getattr(args, "serve", False):
-        serve_dashboard(out_path, port=int(getattr(args, "port", 0) or 0), previews=previews)
+    if initial_asset and initial_asset in asset_paths:
+        print(f"자산 상세 리포트: {target_path}")
+    if getattr(args, "print_md", False):
+        print("")
+        print(target_path.read_text(encoding="utf-8"))
     elif args.open:
-        webbrowser.open(out_path.as_uri())
-        print("기본 브라우저로 열었다.")
+        webbrowser.open(target_path.as_uri())
+        print("기본 앱으로 열었다.")
     return 0
 
 
@@ -4707,6 +5392,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_evolve.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
     p_evolve.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
     p_evolve.add_argument("--run-arena", action="store_true", help="후보 생성 직후 holdout Arena를 실행한다")
+    p_evolve.add_argument("--archive-existing", action="store_true", help="기존 패키지 후보가 있으면 candidates/_archive/로 이동한 뒤 재생성한다")
     p_evolve.add_argument("--dry-run", action="store_true", help="후보를 만들지 않고 계획만 보여 준다")
     p_evolve.set_defaults(func=cmd_evolve)
 
@@ -4730,6 +5416,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto.add_argument("--dry-run", action="store_true", help="실행하지 않고 계획만 보여 준다")
     p_auto.set_defaults(func=cmd_auto)
 
+    p_prep = sub.add_parser("prep", help="평가 전 사전 정리: 스텁 본문 동기화, 미작성 템플릿 케이스 제거, 규칙 승인 상태 점검")
+    p_prep.add_argument("name", help="등록된 자산 이름")
+    p_prep.set_defaults(func=cmd_prep)
+
+    p_improve = sub.add_parser("improve", help="최신 Arena 결과로 '무엇이 개선됐는지' 케이스별 리포트를 만든다")
+    p_improve.add_argument("name", help="등록된 자산 이름")
+    p_improve.add_argument("candidate", nargs="?", default="", help="비교할 후보 (기본: 첫 challenger)")
+    p_improve.add_argument("--split", choices=("dev", "holdout"), default="holdout")
+    p_improve.add_argument("--cli", choices=VALID_CLIS, default="")
+    p_improve.set_defaults(func=cmd_improve)
+
     p_critic = sub.add_parser("critic", help="Track C 설계 진단을 실행한다 (holdout 케이스 제외)")
     p_critic.add_argument("name", help="등록된 자산 이름")
     p_critic.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
@@ -4744,6 +5441,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_walk = sub.add_parser("walk", help="변경 감지로 고른 자산에 레이더·진화·Arena를 돌리고 브리핑 1개를 만든다")
     p_walk.add_argument("--all", action="store_true", help="변경 감지 없이 모든 자산을 순회한다")
+    p_walk.add_argument("--no-discover", action="store_true", help="로컬 스킬 폴더 자동 스캔·편입을 건너뛴다")
     p_walk.add_argument("--skip-radar", action="store_true", help="레이더 단계를 건너뛴다")
     p_walk.add_argument("--arena-only", action="store_true", help="진화 없이 holdout Arena만 실행한다")
     p_walk.add_argument("--tracks", default="a,b", help="진화할 Track: a, b, a,b")
@@ -4754,12 +5452,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_walk.add_argument("--dry-run", action="store_true", help="실행하지 않고 변경 감지 결과만 보여 준다")
     p_walk.set_defaults(func=cmd_walk)
 
-    p_view = sub.add_parser("view", help="Arena 결과를 경량 HTML 대시보드로 만든다")
-    p_view.add_argument("name", nargs="?", default="", help="특정 자산만 볼 때 자산 이름")
-    p_view.add_argument("--open", action="store_true", help="생성한 대시보드를 기본 브라우저로 연다")
-    p_view.add_argument("--serve", action="store_true", help="로컬 HTTP 서버로 열어 Lazy JSON과 iframe 프리뷰를 활성화한다")
-    p_view.add_argument("--port", type=int, default=0, help="--serve 포트 (기본 0: 자동 할당)")
-    p_view.add_argument("--output", default="", help="출력 HTML 파일 경로")
+    p_discover = sub.add_parser("discover", help="로컬 스킬 폴더를 자동 스캔해 미등록 스킬·트리거 충돌·컨텍스트 비대화를 진단한다")
+    p_discover.add_argument("--register", action="store_true", help="미등록 로컬 스킬을 자동으로 자산 등록한다")
+    p_discover.add_argument("--path", dest="paths", action="append", default=[], help="스캔할 스킬 디렉터리 (복수 지정 가능)")
+    p_discover.add_argument("--json", dest="json_out", action="store_true", help="진단 결과를 JSON으로 출력한다")
+    p_discover.add_argument("--dry-run", action="store_true", help="--register와 함께 사용 시 편입 예정 목록만 미리 본다")
+    p_discover.set_defaults(func=cmd_discover)
+
+    p_view = sub.add_parser("view", help="운영 브리핑(BRIEFING.md)과 자산별 상세 Markdown 리포트를 생성한다")
+    p_view.add_argument("name", nargs="?", default="", help="특정 자산 상세 리포트를 지정할 때 자산 이름")
+    p_view.add_argument("--print", dest="print_md", action="store_true", help="생성한 Markdown 본문을 터미널에 바로 출력한다")
+    p_view.add_argument("--open", action="store_true", help="생성한 Markdown 파일을 기본 앱으로 연다")
+    p_view.add_argument("--output", default="", help="브리핑 출력 Markdown 파일 경로 (기본: reports/BRIEFING.md)")
     p_view.set_defaults(func=cmd_view)
 
     return parser
