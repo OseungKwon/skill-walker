@@ -399,6 +399,69 @@ class V04Tests(unittest.TestCase):
         ])
         self.assertEqual(rc_bad, 1)
 
+    def test_summarize_active_radar_filters_tags_and_inactive(self) -> None:
+        sample = (
+            "# Radar\n\n"
+            "## P-01. Core\n- **status**: `proven`\n- **tags**: `all`\n- body1\n\n"
+            "## P-02. CodeOnly\n- **status**: `proposed`\n- **tags**: `skill, code-gen`\n- body2\n\n"
+            "## P-03. SecurityOnly\n- **status**: `proposed`\n- **tags**: `harness, safety`\n- body3\n\n"
+            "## P-04. Old\n- status: retired\n- tags: all\n- body4\n"
+        )
+        out_rule = walker._summarize_active_radar(sample, asset_kind="rule")
+        self.assertIn("## P-01. Core", out_rule)
+        self.assertNotIn("- body2", out_rule)
+        self.assertNotIn("- body3", out_rule)
+        self.assertNotIn("- body4", out_rule)
+        self.assertIn("비관련 태그 카드 인덱스", out_rule)
+        self.assertIn("비활성 카드 인덱스", out_rule)
+        self.assertIn("P-04. Old (`retired`)", out_rule)
+
+        out_skill = walker._summarize_active_radar(sample, asset_kind="skill")
+        self.assertIn("- body2", out_skill)
+        self.assertNotIn("- body3", out_skill)
+
+    def test_lint_radar_markdown_warnings(self) -> None:
+        sample = (
+            "## P-01. MissingStatus\n- **tags**: `all`\n- https://example.com/doc\n\n"
+            "## P-02. MissingTags\n- **status**: `proposed`\n- https://example.com/doc\n\n"
+            "## P-03. RootUrl\n- **status**: `proposed`\n- **tags**: `all`\n- https://arxiv.org\n\n"
+            "## P-04. Valid\n- **status**: `proven`\n- **tags**: `all`\n- https://github.com/org/repo\n"
+        )
+        warnings = walker._lint_radar_markdown(sample, active_cap=2)
+        joined = "\n".join(warnings)
+        self.assertIn("P-01. MissingStatus: status 필드 누락", joined)
+        self.assertIn("P-02. MissingTags: tags 필드 누락", joined)
+        self.assertIn("P-03. RootUrl: 출처 URL이 도메인 루트뿐임", joined)
+        self.assertIn("활성 계열 카드 3장 > 상한 2장", joined)
+        self.assertNotIn("P-04. Valid", joined)
+
+    def test_decode_agy_stream_extracts_response_and_usage(self) -> None:
+        from accounting import decode_stream
+
+        raw = "\n".join([
+            '{"event":"init","conversation_id":"c1","init":{"cwd":"/tmp"}}',
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}',
+            '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"ok"}}',
+            '{"event":"result","result":{"status":"SUCCESS","response":"## 설계 판정\\nKEEP","usage":{"input_tokens":100,"output_tokens":20,"cache_read_tokens":5}}}',
+        ])
+        decoded = decode_stream(raw)
+        self.assertIsNotNone(decoded)
+        result, counters = decoded
+        self.assertEqual(result["response"], "## 설계 판정\nKEEP")
+        self.assertEqual(counters, {"tool_calls": 0, "model_calls": 1})
+
+        # Unknown step types fail closed without fabricating tool counts.
+        raw_with_tool = "\n".join([
+            '{"event":"init","conversation_id":"c1","init":{"cwd":"/tmp"}}',
+            '{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}',
+            '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"unknown_tool_step"}}',
+            '{"event":"result","result":{"status":"SUCCESS","response":"done","usage":{"input_tokens":10,"output_tokens":5}}}',
+        ])
+        decoded_tool = decode_stream(raw_with_tool)
+        self.assertIsNotNone(decoded_tool)
+        self.assertEqual(decoded_tool[0]["response"], "done")
+        self.assertEqual(decoded_tool[1], {})
+
 
 if __name__ == "__main__":
     unittest.main()

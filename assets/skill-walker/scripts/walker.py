@@ -4011,7 +4011,12 @@ def cmd_critic(args: argparse.Namespace) -> int:
     )
     print(f"  {cli_name}로 설계 진단 중...", flush=True)
     diagnosis, elapsed, _ = _run_cli_prompt(
-        cli_name, critic_prompt, timeout=180, isolated=True, model=model, effort=effort
+        cli_name,
+        critic_prompt,
+        timeout=180,
+        isolated=(cli_name != "antigravity"),
+        model=model,
+        effort=effort,
     )
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     header = (
