@@ -12,3 +12,5 @@ reports/*-report.md
 reports/*-critic-*.md
 assets/*/candidates/
 backups/
+cache/
+reports/history/
