@@ -2933,11 +2933,18 @@ def cmd_evolve(args: argparse.Namespace) -> int:
         print(f"오류: --tracks '{args.tracks}'가 올바르지 않다. 'a', 'b', 'a,b' 중 하나를 쓴다.", file=sys.stderr)
         return 1
 
+    allow_fast_contract = getattr(args, "mode", "") == "fast" or str(meta.get("mode", "")).strip().lower() == "fast"
     try:
         _contract, contract_context = load_contract(asset_dir)
     except ContractError as exc:
-        print(f"Evolution blocked: {exc}", file=sys.stderr)
-        return 2
+        if not allow_fast_contract:
+            print(f"Evolution blocked: {exc}", file=sys.stderr)
+            return 2
+        _contract = {"requirements": []}
+        contract_context = (
+            "## Fast-mode contract fallback (meta.yaml north_star/non_goals)\n"
+            f"Note: strict requirements.json is unavailable ({exc}). Preserve north_star and non_goals.\n"
+        )
     contract_context = (
         "## Required behavior contract (immutable; applies to A and B)\n"
         "Preserve every must requirement and referenced visual specification. Change implementation, not required behavior. "
@@ -3160,6 +3167,211 @@ def _update_last_verified(meta_path: Path, iso_date: str) -> None:
     meta_path.write_text(updated, encoding="utf-8")
 
 
+def _resolve_gate_mode(meta: dict[str, Any], explicit_mode: str = "", default: str = "strict") -> str:
+    mode = (explicit_mode or "").strip().lower()
+    if mode in ("fast", "strict"):
+        return mode
+    meta_mode = str(meta.get("mode", "")).strip().lower()
+    if meta_mode in ("fast", "strict"):
+        return meta_mode
+    return default
+
+
+def _evaluate_fast_gate(
+    champ_row: dict[str, Any] | None,
+    cand_row: dict[str, Any] | None,
+    contract_status: str = "UNVERIFIED",
+) -> tuple[bool, str, list[str]]:
+    """Lightweight personal-skill gate: require clean holdout parity/gain; report soft warnings."""
+    badges: list[str] = []
+    if not champ_row or not cand_row:
+        return False, "Missing Champion or candidate holdout scorecard", badges
+    total = int(cand_row.get("total", 0) or 0)
+    passed = int(cand_row.get("passed", 0) or 0)
+    errors = int(cand_row.get("errors", 0) or 0)
+    if total <= 0:
+        return False, "Holdout report has 0 evaluated cases", badges
+    if errors > 0:
+        return False, f"Candidate had {errors} execution error(s)", badges
+    if passed < total:
+        return False, f"Candidate passed {passed}/{total} holdout cases (regression)", badges
+    c_score = float(champ_row.get("avg_score", 0.0) or 0.0)
+    t_score = float(cand_row.get("avg_score", 0.0) or 0.0)
+    c_chars = int(champ_row.get("prompt_chars", 0) or 0)
+    t_chars = int(cand_row.get("prompt_chars", 0) or 0)
+    if t_score < c_score:
+        return False, f"Score regression ({t_score:.1f} < Champion {c_score:.1f})", badges
+    if t_score == c_score and c_chars > 0 and t_chars > c_chars:
+        return False, f"No score gain and longer prompt ({t_chars} > {c_chars} chars)", badges
+    if not cand_row.get("budget_verified", False) or not champ_row.get("budget_verified", False):
+        badges.append("예산 카운터 추정치 포함")
+    if contract_status != "PASS":
+        badges.append(f"계약 검증 {contract_status}")
+    if total < 5:
+        badges.append(f"holdout 표본 부족({total}건)")
+    reason = "PASS (fast mode: holdout 회귀·오류 없음)"
+    if badges:
+        reason += " · 경고: " + ", ".join(badges)
+    return True, reason, badges
+
+
+def cmd_auto(args: argparse.Namespace) -> int:
+    """Single-command pipeline: evolve -> holdout arena -> auto dev evidence/verify -> summary card."""
+    asset_dir = ASSETS_DIR / args.name
+    if not asset_dir.is_dir():
+        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({ASSETS_DIR})", file=sys.stderr)
+        return 1
+    meta_path = asset_dir / "meta.yaml"
+    if not meta_path.is_file():
+        print(f"오류: {meta_path} 파일이 없다", file=sys.stderr)
+        return 1
+    meta = parse_simple_mapping_yaml(meta_path)
+    cfg = parse_simple_mapping_yaml(CONFIG_PATH)
+    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
+    effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
+    mode = _resolve_gate_mode(meta, getattr(args, "mode", ""), default="fast")
+    tracks = getattr(args, "tracks", "a,b")
+
+    print(f"자동 진화 (auto): {args.name} (모드={mode}, Track={tracks}, cli={cli_name}, 모델={model or 'default'})")
+    print("  단계: 1) 후보 생성(evolve) → 2) holdout Arena → 3) 자동 검증(verify) → 4) 최종 요약 1장")
+    if args.dry_run:
+        print("\n[dry-run] 실제 호출 없이 파이프라인 계획만 확인했다.")
+        return 0
+
+    # Step 1: evolve (skip only when candidate already exists and caller passes --skip-evolve)
+    if not getattr(args, "skip_evolve", False):
+        evolve_ns = argparse.Namespace(
+            name=args.name,
+            tracks=tracks,
+            cli=cli_name,
+            model=model,
+            effort=effort,
+            run_arena=False,
+            dry_run=False,
+            mode=mode,
+        )
+        rc = cmd_evolve(evolve_ns)
+        if rc != 0:
+            return rc
+
+    # Step 2: holdout Arena
+    arena_ns = argparse.Namespace(
+        name=args.name,
+        engine="cli",
+        split="holdout",
+        cli=cli_name,
+        model=model,
+        effort=effort,
+        models="",
+        candidates="",
+        parallel=8,
+        batch_judge=4,
+        no_cache=False,
+        cache_ttl_days=14,
+        judge_cli="",
+        judge_model="",
+        judge_effort="",
+        dry_run=False,
+        no_judge=False,
+        allow_tools=None,
+    )
+    rc = cmd_arena(arena_ns)
+    if rc != 0:
+        return rc
+
+    latest_report = _find_latest_holdout_report(args.name)
+    if latest_report is None:
+        print("오류: holdout Arena 리포트를 찾을 수 없다.", file=sys.stderr)
+        return 1
+    rep = json.loads(latest_report.read_text(encoding="utf-8"))
+    by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
+    champ_row = by_id.get("champion")
+    challengers = [s for s in rep.get("summaries", []) if str(s.get("id", "")).startswith("challenger_")]
+    if not challengers:
+        print("\n[요약] 비교할 challenger 후보가 없다.")
+        return 0
+    best = max(challengers, key=lambda s: (s.get("avg_score", 0.0), -s.get("prompt_chars", 0)))
+    best_id = str(best["id"])
+
+    # Step 3: automatic dev evidence extraction + verify (best candidate only)
+    verify_status = "SKIPPED"
+    if not getattr(args, "skip_verify", False):
+        req_path = asset_dir / "requirements.json"
+        if req_path.is_file():
+            dev_ns = argparse.Namespace(
+                name=args.name,
+                engine="cli",
+                split="dev",
+                cli=cli_name,
+                model=model,
+                effort=effort,
+                models="",
+                candidates=best_id,
+                parallel=8,
+                batch_judge=4,
+                no_cache=False,
+                cache_ttl_days=14,
+                judge_cli="",
+                judge_model="",
+                judge_effort="",
+                dry_run=False,
+                no_judge=False,
+                allow_tools=None,
+            )
+            if cmd_arena(dev_ns) == 0:
+                dev_rep_path = REPORTS_DIR / f"{args.name}-dev-{cli_name}-result.json"
+                if dev_rep_path.is_file():
+                    dev_rep = json.loads(dev_rep_path.read_text(encoding="utf-8"))
+                    lines = [f"# {best_id} dev Arena 실제 출력 증거\n"]
+                    for r in dev_rep.get("details", []):
+                        cid = r.get("case_id", "")
+                        out = str(r.get("output", "")).strip()
+                        if len(out) > 450:
+                            out = out[:450].rstrip() + "..."
+                        lines.append(f"## {cid} — {r.get('score', '')} (pass={r.get('pass', '')})\n{out}\n")
+                    ev_path = asset_dir / "evidence" / best_id / "dev-arena-outputs.md"
+                    ev_path.parent.mkdir(parents=True, exist_ok=True)
+                    ev_path.write_text("\n".join(lines), encoding="utf-8")
+                    verify_ns = argparse.Namespace(
+                        name=args.name,
+                        candidate=best_id,
+                        evidence=[str(ev_path)],
+                        from_arena=False,
+                        init=False,
+                        cli=cli_name,
+                        model=model,
+                        effort=effort,
+                    )
+                    v_rc = cmd_verify(verify_ns)
+                    verify_status = "PASS" if v_rc == 0 else "UNVERIFIED"
+        else:
+            verify_status = "NO_CONTRACT"
+
+    # Step 4: Single final decision card
+    if mode == "fast":
+        ok, reason, _badges = _evaluate_fast_gate(champ_row, best, verify_status)
+    else:
+        ok = (verify_status == "PASS" and rep.get("promotion_gates", {}).get(best_id, {}).get("eligible") is True)
+        reason = "PASS (strict)" if ok else "BLOCKED (strict 게이트 미충족)"
+
+    c_score = float(champ_row.get("avg_score", 0.0)) if champ_row else 0.0
+    c_chars = int(champ_row.get("prompt_chars", 0)) if champ_row else 0
+    b_score = float(best.get("avg_score", 0.0))
+    b_chars = int(best.get("prompt_chars", 0))
+    len_pct = ((b_chars - c_chars) / c_chars * 100.0) if c_chars > 0 else 0.0
+
+    print("\n=== 자동 진화 최종 요약 (결정 1회) ===")
+    print(f"  추천 후보 : {best_id} (모드={mode}, 검증={verify_status})")
+    print(f"  성능 비교 : Champion {c_score:.1f} ({c_chars}자) → {best_id} {b_score:.1f} ({b_chars}자, {len_pct:+.1f}%)")
+    print(f"  승격 판단 : {reason}")
+    if ok:
+        print(f"  적용 명령 : {WALKER_CMD} promote {args.name} {best_id} --mode {mode} --apply")
+    else:
+        print(f"  미리보기  : {WALKER_CMD} promote {args.name} {best_id} --mode {mode}")
+    return 0
+
+
 def cmd_promote(args: argparse.Namespace) -> int:
     asset_dir = ASSETS_DIR / args.name
     if not asset_dir.is_dir():
@@ -3205,6 +3417,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         f"  후보     : {cand_path} ({cand_lines}줄 / {cand_chars}자, {delta_pct:+.1f}%)"
     )
 
+    mode = _resolve_gate_mode(meta, getattr(args, "mode", ""), default="strict")
     contract_check = check_contract(asset_dir, cand_path, champion_path)
     apply_allowed = False
     gate_reason = "No current gated holdout Arena report"
@@ -3215,6 +3428,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
             by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
             c_sum = by_id.get("champion")
             t_sum = by_id.get(cand_id)
+            print(f"  모드     : {mode}")
             print(f"  리포트   : {latest_report.name}")
             if c_sum and t_sum:
                 print(
@@ -3224,21 +3438,26 @@ def cmd_promote(args: argparse.Namespace) -> int:
             if rep.get("promotion"):
                 print(f"  승격 판정 : {rep['promotion']}")
             if rep.get("asset") == args.name and rep.get("split") == "holdout":
-                for row in rep.get("summaries", []):
-                    if row.get("id") != cand_id:
-                        continue
-                    target = row.get("target")
-                    champ_row = next((r for r in rep["summaries"] if r.get("id") == "champion" and r.get("target") == target), None)
-                    fresh_gate = promotion_gate(contract_check, row, champ_row, "holdout")
-                    key = f"{target}/{cand_id}" if target else cand_id
-                    recorded = rep.get("promotion_gates", {}).get(key, {})
-                    if (fresh_gate["eligible"] and recorded.get("eligible") is True
-                            and recorded.get("snapshot") == fresh_gate["snapshot"]
-                            and recorded.get("review_sha256") == fresh_gate["review_sha256"]):
-                        apply_allowed = True
-                        gate_reason = "PASS (current verified evidence + matching gated holdout Arena)"
-                    elif not apply_allowed:
-                        gate_reason = "; ".join(fresh_gate["reasons"]) or "Arena binding missing/stale; rerun Arena"
+                if mode == "fast":
+                    apply_allowed, gate_reason, _badges = _evaluate_fast_gate(
+                        c_sum, t_sum, str(contract_check.get("status", "UNVERIFIED"))
+                    )
+                else:
+                    for row in rep.get("summaries", []):
+                        if row.get("id") != cand_id:
+                            continue
+                        target = row.get("target")
+                        champ_row = next((r for r in rep["summaries"] if r.get("id") == "champion" and r.get("target") == target), None)
+                        fresh_gate = promotion_gate(contract_check, row, champ_row, "holdout")
+                        key = f"{target}/{cand_id}" if target else cand_id
+                        recorded = rep.get("promotion_gates", {}).get(key, {})
+                        if (fresh_gate["eligible"] and recorded.get("eligible") is True
+                                and recorded.get("snapshot") == fresh_gate["snapshot"]
+                                and recorded.get("review_sha256") == fresh_gate["review_sha256"]):
+                            apply_allowed = True
+                            gate_reason = "PASS (current verified evidence + matching gated holdout Arena)"
+                        elif not apply_allowed:
+                            gate_reason = "; ".join(fresh_gate["reasons"]) or "Arena binding missing/stale; rerun Arena"
 
         except (OSError, json.JSONDecodeError, KeyError, TypeError):
             print(f"  리포트   : {latest_report.name} (해석 실패)")
@@ -3267,16 +3486,18 @@ def cmd_promote(args: argparse.Namespace) -> int:
         print(f"... ({len(diff_lines) - max_lines}줄 더 있다. 전체는 --full-diff로 본다)")
 
     if not args.apply:
+        mode_flag = f" --mode {mode}" if mode == "fast" else ""
         print("\n[미리보기] 파일은 바뀌지 않았다.")
         print(
-            f"백업 후 반영: {WALKER_CMD} promote {args.name} {cand_id} --apply"
+            f"백업 후 반영: {WALKER_CMD} promote {args.name} {cand_id}{mode_flag} --apply"
         )
         return 0
 
-    current_check = check_contract(asset_dir, cand_path, champion_path)
-    if current_check != contract_check:
-        apply_allowed = False
-        gate_reason = "Inputs or evidence changed during preview; rerun promote"
+    if mode != "fast":
+        current_check = check_contract(asset_dir, cand_path, champion_path)
+        if current_check != contract_check:
+            apply_allowed = False
+            gate_reason = "Inputs or evidence changed during preview; rerun promote"
     if not apply_allowed:
         print(f"\n[blocked] Promotion denied: {gate_reason}", file=sys.stderr)
         return 2
@@ -4492,9 +4713,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_promote = sub.add_parser("promote", help="후보의 변경 내역을 미리 보거나 백업 후 Champion에 반영한다")
     p_promote.add_argument("name", help="등록된 자산 이름")
     p_promote.add_argument("candidate", help="후보 이름 (예: challenger_a)")
+    p_promote.add_argument("--mode", choices=("fast", "strict"), default="", help="승격 게이트 모드 (기본: meta.yaml의 mode 또는 strict)")
     p_promote.add_argument("--apply", action="store_true", help="Champion을 백업하고 후보를 반영한다")
     p_promote.add_argument("--full-diff", action="store_true", help="변경 내역 전체를 보여 준다")
     p_promote.set_defaults(func=cmd_promote)
+
+    p_auto = sub.add_parser("auto", help="evolve → holdout Arena → 자동 검증(verify) → 최종 요약 1장을 한 번에 실행한다")
+    p_auto.add_argument("name", help="등록된 자산 이름")
+    p_auto.add_argument("--mode", choices=("fast", "strict"), default="", help="게이트 모드 (기본: meta.yaml의 mode 또는 fast)")
+    p_auto.add_argument("--tracks", default="a,b", help="진화할 Track: a, b, a,b")
+    p_auto.add_argument("--cli", choices=VALID_CLIS, default="", help="default_cli 대신 쓸 CLI")
+    p_auto.add_argument("--model", default="", help="default_model 대신 CLI에 넘길 모델")
+    p_auto.add_argument("--effort", choices=VALID_EFFORTS, default="", help="추론 수준 (none|minimal|low|medium|high|xhigh|max)")
+    p_auto.add_argument("--skip-evolve", action="store_true", help="기존 후보를 그대로 쓰고 Arena부터 실행한다")
+    p_auto.add_argument("--skip-verify", action="store_true", help="자동 dev 증거 수집 및 verify 단계를 건너뛴다")
+    p_auto.add_argument("--dry-run", action="store_true", help="실행하지 않고 계획만 보여 준다")
+    p_auto.set_defaults(func=cmd_auto)
 
     p_critic = sub.add_parser("critic", help="Track C 설계 진단을 실행한다 (holdout 케이스 제외)")
     p_critic.add_argument("name", help="등록된 자산 이름")

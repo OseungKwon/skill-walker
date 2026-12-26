@@ -492,6 +492,32 @@ class V04Tests(unittest.TestCase):
         self.assertIn("--settings", cmd)
         self.assertEqual(cmd[cmd.index("--settings") + 1], "{}")
 
+    def test_fast_gate_and_auto_dry_run(self) -> None:
+        champ = {"avg_score": 91.0, "prompt_chars": 4000, "budget_verified": False}
+        better = {"avg_score": 95.0, "prompt_chars": 2400, "total": 2, "passed": 2, "errors": 0, "budget_verified": False}
+        ok, reason, badges = walker._evaluate_fast_gate(champ, better, "PASS")
+        self.assertTrue(ok)
+        self.assertIn("PASS (fast mode", reason)
+        self.assertIn("예산 카운터 추정치 포함", badges)
+        self.assertIn("holdout 표본 부족(2건)", badges)
+
+        regressed = {"avg_score": 89.0, "prompt_chars": 2000, "total": 2, "passed": 2, "errors": 0}
+        ok_reg, reason_reg, _ = walker._evaluate_fast_gate(champ, regressed, "PASS")
+        self.assertFalse(ok_reg)
+        self.assertIn("Score regression", reason_reg)
+
+        with_err = {"avg_score": 99.0, "prompt_chars": 2000, "total": 2, "passed": 1, "errors": 1}
+        ok_err, reason_err, _ = walker._evaluate_fast_gate(champ, with_err, "PASS")
+        self.assertFalse(ok_err)
+        self.assertIn("execution error", reason_err)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = walker.main(["--home", str(self.home), "auto", "demo", "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("모드=fast", buf.getvalue())
+        self.assertIn("최종 요약 1장", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
