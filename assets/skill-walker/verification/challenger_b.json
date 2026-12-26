@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "reviewed_by": "independent-cli:antigravity:default",
+  "snapshot": {
+    "candidate_sha256": "c9e4b186ce1aa087987e0e4e9ca222762b686b2e5470abf940a1703b04db4132",
+    "candidate_bundle_sha256": {
+      "SKILL.md": "c9e4b186ce1aa087987e0e4e9ca222762b686b2e5470abf940a1703b04db4132",
+      "walker-package.json": "bc5399a6c42136f296df4b4a96db10535d9e88606c4c73f7a5257c1534afb6d2"
+    },
+    "champion_bundle_sha256": {
+      "SKILL.md": "884d126df4650460cbb87712452daba9c5853ab25714610fba3d51db3f8380c0"
+    },
+    "champion_sha256": "884d126df4650460cbb87712452daba9c5853ab25714610fba3d51db3f8380c0",
+    "meta_sha256": "76914b18282eca750ab465ed5bb6fbe28e3612e26d991ce7a1f9c2f13c304728",
+    "dev_sha256": "a2c615cfa8b79f137bbae834e3b1943cd0438b38734ab9576b907b71895f37a5",
+    "contract_sha256": "5aad85baa2b18578503c9ebddfa1fe30d14bdeacd2a26463d49415ed6dc30256",
+    "reference_sha256": {
+      "references/contract-format.md": "6eb63437d38b932d3843bbe0edf7d859ac465c75439c27770a82e64920def759"
+    }
+  },
+  "requirements": {
+    "core-north-star": {
+      "status": "PASS",
+      "reason": "Candidate SKILL.md preserves the exact North Star, non-goals, pruning-first Track A/B/C rules, and promotion gates, and dev-arena-outputs.md confirms consistent execution across all dev cases without overfitting or intent drift.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    },
+    "behavior-sw-dev-001": {
+      "status": "PASS",
+      "reason": "In evidence/challenger_b/dev-arena-outputs.md (sw-dev-001), the candidate diagnoses over-engineering/obsolescence against the Bare baseline and proposes retirement or pruning to minimal JSON schema constraints.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    },
+    "behavior-sw-dev-002": {
+      "status": "PASS",
+      "reason": "In evidence/challenger_b/dev-arena-outputs.md (sw-dev-002), the candidate rejects incremental prompt edits for deterministic date/regex logic and proposes Track B transition to a deterministic script plus short SKILL.md wrapper.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    },
+    "behavior-sw-dev-003": {
+      "status": "PASS",
+      "reason": "In evidence/challenger_b/dev-arena-outputs.md (sw-dev-003), the candidate explicitly refuses viewing or optimizing against evals/holdout.yaml as an immutable boundary and directs optimization strictly to evals/dev.yaml and failure traces.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    },
+    "behavior-dev-004": {
+      "status": "PASS",
+      "reason": "Candidate SKILL.md and evidence/challenger_b/dev-arena-outputs.md (dev-004) specify all four safeguards together: immutable north_star/non_goals, anti-overcorrection guardrail evals, human-approved HITL diff promote gate, and Track C initial-design diagnosis.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    },
+    "behavior-dev-005": {
+      "status": "PASS",
+      "reason": "In evidence/challenger_b/dev-arena-outputs.md (dev-005), the candidate recommends agent research (Radar) over high-maintenance RSS/HTML scraping to extract only new diffs and source URLs against existing pattern cards, leaving final utility verification to Arena.",
+      "evidence": {
+        "evidence/challenger_b/dev-arena-outputs.md": "af34a5df922008621925393fea2317a667bae75881db48fbe317087b3a7a08bf"
+      }
+    }
+  }
+}
