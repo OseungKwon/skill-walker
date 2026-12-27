@@ -1,6 +1,6 @@
 {
   "name": "skill-walker",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Local-first audit, no-skill baseline evaluation, and safe pruning for AI agent skills and rules.",
   "author": {
     "name": "OseungKwon",
