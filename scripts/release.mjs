@@ -20,6 +20,8 @@ const VERSION_MANIFESTS = [
   "package.json",
   "package-lock.json",
   "plugins/antigravity/plugin.json",
+  ".claude-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
 ];
 
 const SYNCED_BUILD_PATHS = [
@@ -75,9 +77,19 @@ function updateManifest(relPath, version) {
   const fullPath = path.join(rootDir, relPath);
   if (!fs.existsSync(fullPath)) return false;
   const data = JSON.parse(fs.readFileSync(fullPath, "utf8"));
-  data.version = version;
-  if (relPath === "package-lock.json" && data.packages && data.packages[""]) {
-    data.packages[""].version = version;
+  if (relPath === ".claude-plugin/marketplace.json") {
+    if (Array.isArray(data.plugins)) {
+      for (const plugin of data.plugins) {
+        if (plugin && typeof plugin === "object" && "version" in plugin) {
+          plugin.version = version;
+        }
+      }
+    }
+  } else {
+    data.version = version;
+    if (relPath === "package-lock.json" && data.packages && data.packages[""]) {
+      data.packages[""].version = version;
+    }
   }
   fs.writeFileSync(fullPath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
   return true;

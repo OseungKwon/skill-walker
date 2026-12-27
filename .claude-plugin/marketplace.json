@@ -1,0 +1,18 @@
+{
+  "name": "skill-walker",
+  "owner": {
+    "name": "OseungKwon"
+  },
+  "metadata": {
+    "description": "Local-first audit, no-skill baseline evaluation, and safe pruning for AI agent skills and rules."
+  },
+  "plugins": [
+    {
+      "name": "skill-walker",
+      "source": "./",
+      "description": "Audit skill portfolios, benchmark against no-skill baselines, and safely promote streamlined skills.",
+      "version": "0.5.0",
+      "license": "MIT"
+    }
+  ]
+}

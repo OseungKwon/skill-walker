@@ -35,6 +35,7 @@
     "assets/skill-walker/references",
     "assets/skill-walker/templates",
     "plugins/antigravity",
+    ".claude-plugin",
     "README.md",
     "README.ko.md",
     "LICENSE"

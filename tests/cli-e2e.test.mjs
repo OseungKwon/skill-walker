@@ -298,3 +298,29 @@ test("promote blocks --apply without valid holdout Arena report and previews dif
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test("install and uninstall manage Antigravity, Claude Code, and Codex targets cleanly", () => {
+  const fakeHome = makeTmpDir("sw-install-home-");
+  try {
+    fs.mkdirSync(path.join(fakeHome, ".gemini", "antigravity"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".codex"), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, ".agents", "skills", "skill-walker"), { recursive: true });
+
+    const inst = runWalker(["install", "--clean-duplicates"], { HOME: fakeHome });
+    assert.equal(inst.status, 0, inst.stderr);
+    assert.ok(fs.existsSync(path.join(fakeHome, ".gemini", "config", "plugins", "skill-walker", "plugin.json")));
+    assert.ok(fs.existsSync(path.join(fakeHome, ".gemini", "config", "plugins", "skill-walker", "skills", "skill-walker", "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(fakeHome, ".claude", "skills", "skill-walker", "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(fakeHome, ".codex", "skills", "skill-walker", "SKILL.md")));
+    assert.equal(fs.existsSync(path.join(fakeHome, ".agents", "skills", "skill-walker")), false);
+
+    const uninst = runWalker(["uninstall"], { HOME: fakeHome });
+    assert.equal(uninst.status, 0, uninst.stderr);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".gemini", "config", "plugins", "skill-walker")), false);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".claude", "skills", "skill-walker")), false);
+    assert.equal(fs.existsSync(path.join(fakeHome, ".codex", "skills", "skill-walker")), false);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});

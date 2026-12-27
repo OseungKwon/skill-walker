@@ -1,0 +1,20 @@
+{
+  "name": "skill-walker",
+  "version": "0.5.0",
+  "description": "Local-first audit, no-skill baseline evaluation, and safe pruning for AI agent skills and rules.",
+  "author": {
+    "name": "OseungKwon",
+    "url": "https://github.com/OseungKwon"
+  },
+  "repository": "https://github.com/OseungKwon/skill-walker",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "prompt-evals",
+    "benchmark",
+    "claude-code",
+    "codex",
+    "antigravity"
+  ],
+  "skills": "./assets/"
+}

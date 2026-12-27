@@ -6,6 +6,7 @@ import { configureHome, resolveHomeDir } from "./core/workspace.js";
 import { cmdArena } from "./pipelines/arena.js";
 import { cmdDiscover, cmdDoctor, cmdInit, cmdList, cmdSetup, cmdStatus } from "./pipelines/assets.js";
 import { cmdCritic, cmdEvolve, cmdRadar } from "./pipelines/evolution.js";
+import { cmdInstall, cmdUninstall } from "./pipelines/install.js";
 import { cmdPromote } from "./pipelines/promotion.js";
 import { cmdCapture, cmdContract, cmdJob, cmdVerify } from "./pipelines/review.js";
 import { cmdAuto, cmdPrep, cmdWalk } from "./pipelines/workflows.js";
@@ -22,6 +23,8 @@ Usage:
   skill-walker --version | --help
 
 Commands:
+  install     Install skill-walker into detected agents (agy, claude, codex, shared) (--target, --clean-duplicates)
+  uninstall   Remove installed skill-walker plugin/skills (--target)
   discover    Scan local/project skills for Awake/Heavy/Asleep/Friction sleep diagnosis (--ci, --json, --project, --register)
   doctor      Check Node LTS, CLIs/.app bundles, host agent session, direct APIs, and logs (--json)
   setup       Initialize ~/.skill-walker data home (--force)
@@ -78,6 +81,30 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
   try {
     switch (command) {
+      case "install": {
+        const { values } = parse({
+          target: { type: "string" },
+          "dry-run": { type: "boolean" },
+          "clean-duplicates": { type: "boolean" },
+        });
+        return cmdInstall({
+          target: String(values.target ?? "auto"),
+          dryRun: Boolean(values["dry-run"]),
+          cleanDuplicates: Boolean(values["clean-duplicates"]),
+        });
+      }
+
+      case "uninstall": {
+        const { values } = parse({
+          target: { type: "string" },
+          "dry-run": { type: "boolean" },
+        });
+        return cmdUninstall({
+          target: String(values.target ?? "auto"),
+          dryRun: Boolean(values["dry-run"]),
+        });
+      }
+
       case "discover": {
         const { values } = parse({
           register: { type: "boolean" },
