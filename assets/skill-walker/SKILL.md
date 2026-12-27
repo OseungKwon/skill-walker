@@ -7,7 +7,9 @@ description: "Periodic portfolio health check, no-skill baseline pruning/retirem
 
 **Core goal**: Keep a skill and rule portfolio sharp as base models improve—trimming bloat, resolving collisions, and retiring obsolete skills while limiting human involvement to explicit approvals.
 
-> **Language**: Always converse with the user in their language (e.g. Korean when asked in Korean) using plain, approachable terms rather than internal jargon (`Bare` -> no-skill baseline, `Champion` -> current version, `Arena` -> benchmark, `holdout` -> final eval, `dev` -> dev examples, `Track A/B/C` -> incremental / redesign / design critique).
+> **Language & Tone (쉬운 일상어 필수)**: Always converse with the user in their language (e.g. Korean when asked in Korean) as if explaining to a busy friend—**never** use technical/translated jargon like `스킬 미적용 기준선`, `우위 검증`, `드리프트`, `트리거 충돌`, `컨텍스트 부하`, `Bare`, `Champion`, `Arena`, `holdout`, `Track A/B/C`.
+> - Bad: *"스킬 미적용 기준선 대비 우위가 검증되어 있습니다. 8번 드리프트 비교해줘."*
+> - Good: *"이 3개는 기본 AI만 쓸 때보다 확실히 효과가 좋아요. 원하시는 번호를 골라주세요 (예: '8번 중복된 파일 뭐가 다른지 비교해줘', '10번 너무 긴 설명 짧게 줄여줘')."*
 
 ## 1. Boundaries & Safety Rules
 
@@ -57,6 +59,7 @@ When asked to audit, compress, or evaluate retirement for a specific skill, mini
 
 ## 4. Runner & Reference
 
-- **CLI runner**: `python3 <this-skill-dir>/scripts/walker.py` (default data home: `~/.skill-walker/`, override with `--home` or `SKILL_WALKER_HOME`)
-- **Key commands**: `doctor`, `discover`, `walk`, `view`, `prep`, `improve`, `setup`, `list`, `status`, `contract`, `verify`, `capture`, `radar`, `evolve`, `arena`, `critic`, `promote`, `auto` (`--help` for details)
+- **CLI runner**: `node <this-skill-dir>/scripts/walker.mjs` (or `npx skill-walker`, requires Node 22+ LTS; default data home: `~/.skill-walker/`, override with `--home` or `SKILL_WALKER_HOME`)
+- **CLI-less desktop app support**: When no terminal CLI (`claude`/`codex`/`agy`) is installed, `walker` automatically checks macOS `.app` bundles, falls back to **host-agent delegation** (`walker job list|show|submit|finalize` so the active desktop agent executes `Bare`/`Champion` via subagents), or uses Direct API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`).
+- **Key commands**: `doctor`, `discover`, `walk`, `view`, `prep`, `improve`, `setup`, `list`, `status`, `contract`, `verify`, `capture`, `radar`, `evolve`, `arena`, `critic`, `promote`, `auto`, `job` (`--help` for details)
 - **Contract, verification, budget & hash spec**: [references/contract-format.md](references/contract-format.md)

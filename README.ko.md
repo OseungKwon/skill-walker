@@ -23,27 +23,27 @@ skill-walker는 이 점을 살려, 잠든 도구를 찾아 깨우거나 정리�
   <img alt="skill-walker Auto Pipeline architecture diagram" src="docs/architecture-light.png">
 </picture>
 
-## 빠른 시작 (설치 · 30초 진단)
+## 빠른 시작 (설치 · 30초 수면 진단)
 
-Python 3.10+ 표준 라이브러리만 사용하며 별도 `pip install`이 필요 없습니다.
+최신 Node LTS (Node 22+)만 있으면 별도 런타임 의존성 없이 단일 번들(`walker.mjs`) 또는 `npx`로 바로 실행됩니다.
 
 ```bash
-git clone https://github.com/<owner>/skill-walker.git
-cd skill-walker
+# 1. 별도 설정 없이 바로 로컬 스킬 수면 진단 (Awake / Heavy / Asleep / Friction)
+npx skill-walker discover
 
-# 1. 별도 설정 없이 바로 로컬 스킬 건강검진 (충돌 · 비대화 · 중복 · 최근 30일 미사용)
-python3 scripts/walker.py discover
+# 2. 실행 환경 점검 (Node LTS, PATH + .app 번들 CLI, 호스트 에이전트 위임, Direct API, 로그)
+npx skill-walker doctor
 
-# 2. 실행 환경 점검 (Python, 설치된 CLI, 데이터 홈, 로컬 로그 접근 상태)
-python3 scripts/walker.py doctor
-
-# 3. 개인 데이터 홈 초기화 (~/.skill-walker/, 기본 CLI는 실행 환경 자동 감지)
-python3 scripts/walker.py setup
-python3 scripts/walker.py discover --register
-python3 scripts/walker.py view --print
+# 3. 개인 데이터 홈 초기화 (~/.skill-walker/, 3단 로컬 모델 어댑터 자동 감지)
+npx skill-walker setup
+npx skill-walker discover --register
+npx skill-walker view --print
 ```
 
-- **기본 CLI 자동 감지 (`default_cli: auto`)**: Claude Code에서 실행하면 `claude`, Codex에서는 `codex`, Antigravity에서는 `antigravity`를 자동 선택합니다. 일반 터미널/스케줄에서는 `walker.yaml`의 `fallback_cli` 또는 설치된 CLI를 사용합니다.
+- **3단 로컬 모델 어댑터 (`default_backend: auto`, 원격 서버 불필요)**:
+  1. `PATH` 및 macOS `.app` 번들 내부 CLI(`claude`, `codex`, `agy`) 자동 탐색
+  2. 터미널 CLI가 없는 데스크탑 앱(Codex App, Cursor, Antigravity 등)에서는 **호스트 에이전트 위임 모드(`walker job`)**로 기존 구독 그대로 실행
+  3. 환경변수에 API 키(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_HOST`)가 있으면 Node 내장 `fetch`로 직접 호출
 - **탐색 대상 경로**: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.cursor/rules` (`--project` 옵션으로 현재 프로젝트의 `.agents/skills`, `.claude/skills`, `.codex/skills`, `.cursor/rules` 포함 가능)
 
 ## `skill-creator`와의 역할 구분
