@@ -80,7 +80,11 @@ jobs:
               npm install -g npm@latest
             fi
           fi
-          npm publish --access public --provenance
+          if [ "${{ github.event.repository.private }}" = "true" ]; then
+            npm publish --access public --provenance=false
+          else
+            npm publish --access public --provenance
+          fi
 
       - name: Create GitHub Release
         env:

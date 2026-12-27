@@ -19,14 +19,14 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/OseungKwon/skill-walker.git"
+    "url": "git+https://github.com/OseungKwon/skill-walker.git"
   },
   "homepage": "https://github.com/OseungKwon/skill-walker#readme",
   "bugs": {
     "url": "https://github.com/OseungKwon/skill-walker/issues"
   },
   "bin": {
-    "skill-walker": "./dist/walker.mjs"
+    "skill-walker": "dist/walker.mjs"
   },
   "files": [
     "dist/walker.mjs",

@@ -4,9 +4,9 @@
 
 > don't sleep. use skill-walker.
 
-Skills and rules written to work around older models tend to outlive their usefulness. Once newer models handle those tasks natively, long instructions only slow responses down, burn context tokens every turn, and collide on triggers—while your **eval set** and **pass criteria** stay valuable across model upgrades.
+People often joke about **the Great Sleep**—why spend time crafting prompts and workflows today when the next model will make them obsolete? For long instructions written to patch yesterday's model weaknesses, that's mostly true: once models improve, stale prompts only slow responses down, burn context tokens every turn, and collide on triggers. What actually survives across model generations is your **problem definition** and **eval criteria**.
 
-`skill-walker` audits your local and project skills (`SKILL.md`) and rules, benchmarks each one against a **no-skill baseline (`Bare`)**, and flags trigger overlaps, duplicate copies, and 30-day unused skills. Updates are never applied blindly: every change goes through isolated holdout checks and a diff review first.
+Built around that principle, `skill-walker` audits your local and project skills (`SKILL.md`) and rules, benchmarks each one against a **no-skill baseline (`Bare`)**, and flags trigger overlaps, duplicate copies, and 30-day unused skills. Updates are never applied blindly: every change goes through isolated holdout checks and a diff review first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.png">
