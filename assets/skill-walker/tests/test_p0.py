@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,72 @@ import test_contracts as fixtures
 
 
 class JudgeTests(unittest.TestCase):
+    def test_ready_batch_runs_before_outstanding_results_without_reordering_cases(self):
+        judge_started = threading.Event()
+        second_generated = threading.Event()
+        lock = threading.Lock()
+        active = peak = 0
+        batches = []
+
+        @contextlib.contextmanager
+        def count_call():
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(active, peak)
+            try:
+                yield
+            finally:
+                with lock:
+                    active -= 1
+
+        def generate(_cli, prompt, **_kwargs):
+            case_id = prompt.splitlines()[-1]
+            with count_call():
+                if case_id == "slow":
+                    if not judge_started.wait(3):
+                        raise RuntimeError("ready batch did not start while generation was pending")
+                if case_id == "a4" and not judge_started.wait(3):
+                    raise RuntimeError("the first batch did not start before the last case")
+                if case_id == "a0" and not second_generated.wait(3):
+                    raise RuntimeError("second case did not finish first")
+                if case_id == "a1":
+                    second_generated.set()
+                if case_id == "a3":
+                    raise RuntimeError("fixture generation failed")
+                return case_id, 0.1, {}
+
+        def judge(_cli, items, **_kwargs):
+            with count_call():
+                batches.append([case["id"] for _, case, _ in items])
+                if batches[-1] == ["a0", "a1"]:
+                    judge_started.set()
+                return {
+                    index: {"score": 90, "pass": True, "reason": "fixture"}
+                    for index, _, _ in items
+                }
+
+        case_ids = ["slow", "a0", "a1", "a2", "a3", "a4"]
+        jobs = []
+        for case_id in case_ids:
+            case = {"id": case_id, "input": case_id}
+            if case_id in ("slow", "a2"):
+                case.update(match="exact", expected=case_id)
+            candidate = "champion" if case_id == "slow" else "challenger_a"
+            jobs.append(("codex", "fixture", candidate, "", case))
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            runner = EvaluationRunner(root, root / "reports", root / "walker.yaml", generate, lambda _: {})
+            with patch.object(runner, "_grade_batch", side_effect=judge):
+                rows, stats = runner._run_eval_jobs(jobs, {}, 3, {"judge_batch_size": 2})
+
+        self.assertEqual([row["case_id"] for row in rows], case_ids)
+        self.assertEqual(batches, [["a0", "a1"], ["a4"]])
+        self.assertEqual([row["score"] for row in rows], [100, 90, 90, 100, 0, 90])
+        self.assertEqual(stats["error_count"], 1)
+        self.assertLessEqual(peak, 3)
+
     def grade(self, raw):
         with patch.object(model_cli, '_run_cli_prompt', return_value=(raw, 0, {})):
             return arena_command._arena().evaluator._grade_output('codex', {'input': 'data'}, 'answer')

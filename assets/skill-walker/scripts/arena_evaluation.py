@@ -7,8 +7,9 @@ import os
 import re
 import tempfile
 import time
+from collections import defaultdict, deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -514,111 +515,134 @@ class EvaluationRunner:
         print(f"  평가 {total}건을 병렬 워커 {workers}개로 실행한다 (batch_judge={batch_size if use_batch_judge else 'off'}, cache={'on' if policy.get('cache_enabled') else 'off'})...", flush=True)
         wall_start = time.monotonic()
         artifact_root = Path(tempfile.mkdtemp(prefix="arena-", dir=self._artifact_parent()))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {}
-            for i, job in enumerate(jobs):
-                cli, model, effort, cid, prefix, case = _unpack_eval_job(job)
-                fut = pool.submit(
-                    self._eval_one, cli, model, cid, prefix, case, pricing,
-                    {**policy, "artifact_dir": artifact_root / str(i)},
-                    effort=effort,
-                    defer_judge=use_batch_judge,
-                )
-                futures[fut] = i
-            done = 0
-            for fut in as_completed(futures):
-                i = futures[fut]
-                cli, model, effort, cid, _prefix, case = _unpack_eval_job(jobs[i])
-                target_tag = f"{cli}:{model or 'default'}" + (f"@{effort}" if effort else "")
-                label = f"{target_tag} × {cid} × {case.get('id', 'case')}"
-                try:
-                    r = fut.result()
-                except Exception as exc:  # noqa: BLE001 - record failure, keep other jobs alive
-                    r = {
-                        "candidate": cid,
-                        "case_id": case.get("id", "case"),
-                        "input": case.get("input", ""),
-                        "expected": case.get("expected", ""),
-                        "rubric": case.get("rubric", ""),
-                        "output": "",
-                        "latency": 0.0,
-                        "chars": 0,
-                        "usage": {"estimated": True},
-                        "tokens": 0,
-                        "cost_usd": 0.0,
-                        "score": 0,
-                        "pass": False,
-                        "reason": f"실행 오류: {exc}",
-                        "error": True,
-                        "cache_hit": False,
-                        "_needs_batch_judge": False,
-                    }
-                results[i] = r
-                done += 1
-                if not r.get("_needs_batch_judge"):
-                    cost_label = _format_cost(r["cost_usd"], bool(r["usage"].get("estimated", False)))
-                    hit_tag = " [CACHE]" if r.get("cache_hit") else ""
-                    print(
-                        f"  [{done}/{total}] {label}{hit_tag} -> {r['score']} ({'PASS' if r['pass'] else 'FAIL'}) "
-                        f"[{r['latency']:.1f}s, {r['tokens']} tok, {cost_label}] {r['reason']}",
-                        flush=True,
-                    )
-
-        generation_end = time.monotonic()
-        batch_judge_wall_sec = retry_worker_sec = 0.0
-        judge_retries = 0
-        # Deferred Batch Judge pass: group by (cli, model, effort, candidate) to avoid cross-candidate bias.
+        entries = [_unpack_eval_job(job) for job in jobs]
+        group_keys = [(cli, model, effort, cid) for cli, model, effort, cid, _, _ in entries]
+        remaining = defaultdict(deque)
         if use_batch_judge:
-            groups: dict[tuple[str, str, str, str], list[tuple[int, dict[str, str], str]]] = {}
-            for i, r in enumerate(results):
-                if r and r.get("_needs_batch_judge"):
-                    cli, model, effort, cid, _prefix, case = _unpack_eval_job(jobs[i])
-                    groups.setdefault((cli, model, effort, cid), []).append((i, case, r["output"]))
-            batches: list[tuple[str, str, list[tuple[int, dict[str, str], str]]]] = []
-            for (cli, model, _effort, _cid), items in groups.items():
-                for start_idx in range(0, len(items), batch_size):
-                    batches.append((cli, model, items[start_idx : start_idx + batch_size]))
-            if batches:
-                print(f"  Batch Judge {len(batches)}배치 실행 중...", flush=True)
-                batch_start = time.monotonic()
-                with ThreadPoolExecutor(max_workers=max(1, min(workers, len(batches)))) as pool:
-                    batch_futs = [
-                        pool.submit(
-                            self._grade_batch, cli, chunk, model=model,
-                            judge_cli=policy.get("judge_cli", ""),
-                            judge_model=policy.get("judge_model", ""),
-                            judge_effort=policy.get("judge_effort", ""),
-                            cache_enabled=bool(policy.get("cache_enabled", False)),
-                            cache_ttl_days=int(policy.get("cache_ttl_days", 14)),
+            for i, key in enumerate(group_keys):
+                remaining[key].append(i)
+        partial = defaultdict(list)
+        ready = deque()
+
+        def queue_ready_batches(index):
+            key = group_keys[index]
+            head = remaining[key]
+            chunk = partial[key]
+            # Consume only a completed prefix. Skipped or failed rows do not change
+            # the order or boundaries of the original batches of judgeable rows.
+            while head and results[head[0]] is not None:
+                i = head.popleft()
+                row = results[i]
+                if row["_needs_batch_judge"]:
+                    chunk.append((i, entries[i][-1], row["output"]))
+                if len(chunk) == batch_size:
+                    ready.append((key, chunk))
+                    chunk = partial[key] = []
+            if not head and chunk:
+                ready.append((key, chunk))
+                partial[key] = []
+
+        def print_result(index, row, progress):
+            cli, model, effort, cid, _prefix, case = entries[index]
+            target = f"{cli}:{model or 'default'}" + (f"@{effort}" if effort else "")
+            cost = _format_cost(row["cost_usd"], bool(row["usage"].get("estimated", False)))
+            cache = " [CACHE]" if row.get("cache_hit") else ""
+            print(
+                f"  [{progress}] {target} × {cid} × {case.get('id', 'case')}{cache} -> "
+                f"{row['score']} ({'PASS' if row['pass'] else 'FAIL'}) "
+                f"[{row['latency']:.1f}s, {row['tokens']} tok, {cost}] {row['reason']}",
+                flush=True,
+            )
+
+        judge_options = {
+            "judge_cli": policy.get("judge_cli", ""),
+            "judge_model": policy.get("judge_model", ""),
+            "judge_effort": policy.get("judge_effort", ""),
+            "cache_enabled": bool(policy.get("cache_enabled", False)),
+            "cache_ttl_days": int(policy.get("cache_ttl_days", 14)),
+        }
+        generated = next_job = judge_retries = 0
+        retry_worker_sec = 0.0
+        generation_end = wall_start
+        batch_start = batch_end = None
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = {}
+            while pending or ready or next_job < total:
+                # Use a shared concurrency limit, giving ready judges the next slots.
+                while len(pending) < workers and (ready or next_job < total):
+                    if ready:
+                        (cli, model, _effort, _cid), chunk = ready.popleft()
+                        if batch_start is None:
+                            batch_start = time.monotonic()
+                            print("  Batch Judge 준비된 묶음부터 실행 중...", flush=True)
+                        future = pool.submit(self._grade_batch, cli, chunk, model=model, **judge_options)
+                        pending[future] = None
+                    else:
+                        i = next_job
+                        next_job += 1
+                        cli, model, effort, cid, prefix, case = entries[i]
+                        future = pool.submit(
+                            self._eval_one, cli, model, cid, prefix, case, pricing,
+                            {**policy, "artifact_dir": artifact_root / str(i)},
+                            effort=effort,
+                            defer_judge=use_batch_judge,
                         )
-                        for cli, model, chunk in batches
-                    ]
-                    for bf in as_completed(batch_futs):
-                        graded_map = bf.result()
-                        for idx, grade in graded_map.items():
+                        pending[future] = i
+
+                completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+                for future in completed:
+                    i = pending.pop(future)
+                    if i is None:
+                        for idx, grade in future.result().items():
                             if "judge_retry_sec" in grade:
                                 judge_retries += 1
                                 retry_worker_sec += grade["judge_retry_sec"]
-                            r = results[idx]
-                            if r is None:
-                                continue
-                            r["score"] = grade["score"]
-                            r["pass"] = grade["pass"]
-                            r["reason"] = grade["reason"]
-                            r["error"] = bool(grade.get("judge_error"))
-                            r["judge_usage"] = grade.get("judge_usage", {})
-                            r["_needs_batch_judge"] = False
-                            cli, model, effort, cid, _prefix, case = _unpack_eval_job(jobs[idx])
-                            target_tag = f"{cli}:{model or 'default'}" + (f"@{effort}" if effort else "")
-                            label = f"{target_tag} × {cid} × {case.get('id', 'case')}"
-                            cost_label = _format_cost(r["cost_usd"], bool(r["usage"].get("estimated", False)))
-                            hit_tag = " [CACHE]" if r.get("cache_hit") else ""
-                            print(
-                                f"  [J] {label}{hit_tag} -> {r['score']} ({'PASS' if r['pass'] else 'FAIL'}) "
-                                f"[{r['latency']:.1f}s, {r['tokens']} tok, {cost_label}] {r['reason']}",
-                                flush=True,
+                            row = results[idx]
+                            row.update(
+                                score=grade["score"], reason=grade["reason"],
+                                error=bool(grade.get("judge_error")),
+                                judge_usage=grade.get("judge_usage", {}),
+                                _needs_batch_judge=False,
                             )
-                batch_judge_wall_sec = time.monotonic() - batch_start
+                            row["pass"] = grade["pass"]
+                            print_result(idx, row, "J")
+                        batch_end = time.monotonic()
+                        continue
+
+                    _cli, _model, _effort, cid, _prefix, case = entries[i]
+                    try:
+                        row = future.result()
+                    except Exception as exc:  # noqa: BLE001 - record failure, keep other jobs alive
+                        row = {
+                            "candidate": cid,
+                            "case_id": case.get("id", "case"),
+                            "input": case.get("input", ""),
+                            "expected": case.get("expected", ""),
+                            "rubric": case.get("rubric", ""),
+                            "output": "",
+                            "latency": 0.0,
+                            "chars": 0,
+                            "usage": {"estimated": True},
+                            "tokens": 0,
+                            "cost_usd": 0.0,
+                            "score": 0,
+                            "pass": False,
+                            "reason": f"실행 오류: {exc}",
+                            "error": True,
+                            "cache_hit": False,
+                            "_needs_batch_judge": False,
+                        }
+                    results[i] = row
+                    generated += 1
+                    if generated == total:
+                        generation_end = time.monotonic()
+                    if not row["_needs_batch_judge"]:
+                        print_result(i, row, f"{generated}/{total}")
+                    if use_batch_judge:
+                        queue_ready_batches(i)
+
+        batch_judge_wall_sec = batch_end - batch_start if batch_end is not None else 0.0
+        batch_judge_tail_sec = max(0.0, batch_end - max(generation_end, batch_start)) if batch_end is not None else 0.0
 
         cleaned: list[dict[str, Any]] = []
         inline_judge_worker_sec = 0.0
@@ -639,6 +663,7 @@ class EvaluationRunner:
             "wall_time_sec": wall_time,
             "generation_phase_wall_sec": generation_end - wall_start,
             "batch_judge_wall_sec": batch_judge_wall_sec,
+            "batch_judge_tail_sec": batch_judge_tail_sec,
             "inline_judge_worker_sec": inline_judge_worker_sec,
             "judge_retry_count": judge_retries,
             "judge_retry_worker_sec": retry_worker_sec,
