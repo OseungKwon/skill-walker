@@ -276,7 +276,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(payload['recommendation']['action'],'BLOCKED')
         matrix=json.loads((self.home/'reports/sample-holdout-matrix-result.json').read_text())
         self.assertFalse(matrix['promotion_gates']['codex:fixture/challenger_a']['eligible'])
-        self.assertIn('승격 보류',matrix['recommendation']['headline'])
+        self.assertIn('Promotion blocked',matrix['recommendation']['headline'])
 
     def test_single_and_matrix_cli_preserve_scores_cache_and_report_formats(self):
         self.verified()
@@ -326,7 +326,7 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(matrix["summaries"][index + 3]["avg_score"], single_summary["avg_score"] - 3)
             self.assertIn("input", single["details"][index])
             self.assertNotIn("input", matrix["details"][index])
-        self.assertIn("## 결론 및 추천", (reports / "sample-holdout-matrix-report.md").read_text())
+        self.assertIn("## Summary & Recommendation", (reports / "sample-holdout-matrix-report.md").read_text())
         self.assertIn("challenger_a", (reports / "sample-holdout-codex-report.md").read_text())
 
     def test_cli_eligible_candidate_not_shadowed_by_higher_unverified_score(self):

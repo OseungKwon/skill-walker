@@ -103,14 +103,14 @@ def _evaluate_fast_gate(
     if t_score == c_score and c_chars > 0 and t_chars > c_chars:
         return False, f"No score gain and longer prompt ({t_chars} > {c_chars} chars)", badges
     if not cand_row.get("budget_verified", False) or not champ_row.get("budget_verified", False):
-        badges.append("예산 카운터 추정치 포함")
+        badges.append("estimated budget counters")
     if contract_status != "PASS":
-        badges.append(f"계약 검증 {contract_status}")
+        badges.append(f"contract {contract_status}")
     if total < 5:
-        badges.append(f"holdout 표본 부족({total}건)")
-    reason = "PASS (fast mode: holdout 회귀·오류 없음)"
+        badges.append(f"small holdout sample ({total})")
+    reason = "PASS (fast mode: no holdout regression or errors)"
     if badges:
-        reason += " · 경고: " + ", ".join(badges)
+        reason += " · warnings: " + ", ".join(badges)
     return True, reason, badges
 
 
@@ -185,18 +185,18 @@ def _candidate_entries(asset: Path) -> dict[str, Path]:
 def cmd_promote(args: argparse.Namespace) -> int:
     asset_dir = workspace.ASSETS_DIR / args.name
     if not asset_dir.is_dir():
-        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({workspace.ASSETS_DIR})", file=sys.stderr)
+        print(f"Error: asset '{args.name}' not found ({workspace.ASSETS_DIR})", file=sys.stderr)
         return 1
 
     meta_path = asset_dir / "meta.yaml"
     if not meta_path.exists():
-        print(f"오류: {meta_path} 파일이 없다", file=sys.stderr)
+        print(f"Error: missing {meta_path}", file=sys.stderr)
         return 1
     meta = parse_simple_mapping_yaml(meta_path)
 
     champion_path = _resolve_champion_path(asset_dir, meta)
     if champion_path is None:
-        print(f"오류: '{args.name}'의 Champion 파일을 찾을 수 없다", file=sys.stderr)
+        print(f"Error: Champion file not found for '{args.name}'", file=sys.stderr)
         return 1
 
     raw_cand = args.candidate.strip()
@@ -210,7 +210,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
     if package_entry.is_file():
         cand_path = package_entry
     if not cand_path.is_file():
-        print(f"오류: 후보 파일이 없다: {cand_path}", file=sys.stderr)
+        print(f"Error: candidate file not found: {cand_path}", file=sys.stderr)
         return 1
 
     champion_text = champion_path.read_text(encoding="utf-8")
@@ -221,10 +221,10 @@ def cmd_promote(args: argparse.Namespace) -> int:
     cand_lines = len(cand_text.splitlines())
     delta_pct = ((cand_chars - champ_chars) / champ_chars * 100.0) if champ_chars > 0 else 0.0
 
-    print(f"승격 미리보기: {args.name} <- {cand_id}")
-    print(f"  Champion : {champion_path} ({champ_lines}줄 / {champ_chars}자)")
+    print(f"Promotion preview: {args.name} <- {cand_id}")
+    print(f"  Champion : {champion_path} ({champ_lines} lines / {champ_chars} chars)")
     print(
-        f"  후보     : {cand_path} ({cand_lines}줄 / {cand_chars}자, {delta_pct:+.1f}%)"
+        f"  Candidate: {cand_path} ({cand_lines} lines / {cand_chars} chars, {delta_pct:+.1f}%)"
     )
 
     mode = _resolve_gate_mode(meta, getattr(args, "mode", ""), default="strict")
@@ -238,22 +238,22 @@ def cmd_promote(args: argparse.Namespace) -> int:
             by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
             c_sum = by_id.get("champion")
             t_sum = by_id.get(cand_id)
-            print(f"  모드     : {mode}")
-            print(f"  리포트   : {latest_report.name}")
+            print(f"  Mode     : {mode}")
+            print(f"  Report   : {latest_report.name}")
             if c_sum and t_sum:
                 print(
-                    f"  점수     : Champion {c_sum.get('avg_score', 0):.1f} ({c_sum.get('passed', 0)}/{c_sum.get('total', 0)})"
+                    f"  Score    : Champion {c_sum.get('avg_score', 0):.1f} ({c_sum.get('passed', 0)}/{c_sum.get('total', 0)})"
                     f" vs {cand_id} {t_sum.get('avg_score', 0):.1f} ({t_sum.get('passed', 0)}/{t_sum.get('total', 0)})"
                 )
             if rep.get("promotion"):
-                print(f"  승격 판정 : {rep['promotion']}")
+                print(f"  Decision : {rep['promotion']}")
             apply_allowed, gate_reason, _badges = _promotion_decision(
                 rep, asset_dir, champion_path, cand_path, cand_id, mode, contract_check=contract_check,
             )
         except (OSError, json.JSONDecodeError, KeyError, TypeError):
-            print(f"  리포트   : {latest_report.name} (해석 실패)")
+            print(f"  Report   : {latest_report.name} (parse error)")
     else:
-        print("  리포트   : 없음 (먼저 arena --split holdout을 실행한다)")
+        print("  Report   : none (run arena --split holdout first)")
 
     print(f"  gate      : {gate_reason}")
     print(gates_markdown({cand_id: contract_check | {"eligible": apply_allowed}}))
@@ -269,18 +269,18 @@ def cmd_promote(args: argparse.Namespace) -> int:
             before_files.get(name, b"").decode("utf-8", "replace").splitlines(keepends=True),
             after_files.get(name, b"").decode("utf-8", "replace").splitlines(keepends=True),
             fromfile=f"champion/{name}", tofile=f"{cand_id}/{name}", n=2))
-    print("\n--- 변경 내역 (unified diff) ---")
+    print("\n--- Changes (unified diff) ---")
     max_lines = len(diff_lines) if args.full_diff else 80
     for line in diff_lines[:max_lines]:
         print(line, end="" if line.endswith("\n") else "\n")
     if not args.full_diff and len(diff_lines) > max_lines:
-        print(f"... ({len(diff_lines) - max_lines}줄 더 있다. 전체는 --full-diff로 본다)")
+        print(f"... ({len(diff_lines) - max_lines} more lines; use --full-diff to view all)")
 
     if not args.apply:
         mode_flag = f" --mode {mode}" if mode == "fast" else ""
-        print("\n[미리보기] 파일은 바뀌지 않았다.")
+        print("\n[preview] No files were modified.")
         print(
-            f"백업 후 반영: {WALKER_CMD} promote {args.name} {cand_id}{mode_flag} --apply"
+            f"Back up and apply: {WALKER_CMD} promote {args.name} {cand_id}{mode_flag} --apply"
         )
         return 0
 
@@ -322,10 +322,10 @@ def cmd_promote(args: argparse.Namespace) -> int:
     })
     workspace._auto_refresh_dashboard()
 
-    print(f"\n[반영 완료] {cand_id}를 승격했다 -> {champion_path}")
-    print(f"  백업     : {backup_path}")
+    print(f"\n[promoted] Applied {cand_id} -> {champion_path}")
+    print(f"  Backup   : {backup_path}")
     if (cand_path.parent / MANIFEST).is_file():
-        print(f"  패키지 백업: {package_backup} (restore.json에 신규 파일 제거 목록 포함)")
+        print(f"  Pkg backup: {package_backup} (restore.json lists added files to remove)")
     else:
-        print(f'  되돌리기 : cp "{backup_path}" "{champion_path}"')
+        print(f'  Rollback : cp "{backup_path}" "{champion_path}"')
     return 0

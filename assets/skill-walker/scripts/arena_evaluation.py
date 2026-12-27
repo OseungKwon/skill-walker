@@ -512,7 +512,7 @@ class EvaluationRunner:
         workers = max(1, min(max_workers, total))
         batch_size = max(1, int(policy.get("judge_batch_size", 1) or 1))
         use_batch_judge = batch_size > 1
-        print(f"  평가 {total}건을 병렬 워커 {workers}개로 실행한다 (batch_judge={batch_size if use_batch_judge else 'off'}, cache={'on' if policy.get('cache_enabled') else 'off'})...", flush=True)
+        print(f"  Running {total} eval(s) across {workers} workers (batch_judge={batch_size if use_batch_judge else 'off'}, cache={'on' if policy.get('cache_enabled') else 'off'})...", flush=True)
         wall_start = time.monotonic()
         artifact_root = Path(tempfile.mkdtemp(prefix="arena-", dir=self._artifact_parent()))
         entries = [_unpack_eval_job(job) for job in jobs]
@@ -574,7 +574,7 @@ class EvaluationRunner:
                         (cli, model, _effort, _cid), chunk = ready.popleft()
                         if batch_start is None:
                             batch_start = time.monotonic()
-                            print("  Batch Judge 준비된 묶음부터 실행 중...", flush=True)
+                            print("  Running ready Batch Judge chunks...", flush=True)
                         future = pool.submit(self._grade_batch, cli, chunk, model=model, **judge_options)
                         pending[future] = None
                     else:
@@ -627,7 +627,7 @@ class EvaluationRunner:
                             "cost_usd": 0.0,
                             "score": 0,
                             "pass": False,
-                            "reason": f"실행 오류: {exc}",
+                            "reason": f"Execution error: {exc}",
                             "error": True,
                             "cache_hit": False,
                             "_needs_batch_judge": False,
@@ -653,10 +653,10 @@ class EvaluationRunner:
                 cleaned.append(r)
 
         wall_time = time.monotonic() - wall_start
-        print(f"  전체 소요 시간: {wall_time:.1f}s", flush=True)
+        print(f"  Total elapsed: {wall_time:.1f}s", flush=True)
         failed = [r for r in cleaned if r.get("error")]
         if failed and len(failed) == total:
-            raise RuntimeError(f"평가 {total}건이 모두 실패했다. 첫 오류: {failed[0]['reason']}")
+            raise RuntimeError(f"All {total} eval(s) failed. First error: {failed[0]['reason']}")
         run_stats = {
             "workers": workers,
             "requested_jobs": max_workers,

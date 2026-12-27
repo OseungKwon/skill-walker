@@ -48,10 +48,10 @@ class PrepImproveTests(unittest.TestCase):
             "promotion_gates": {},
         }
         text = briefing._build_improvement_report("demo", rep, "challenger_b")
-        self.assertIn("미통과→통과", text)
+        self.assertIn("FAIL->PASS", text)
         self.assertIn("롤백 명령 누락", text)
         self.assertIn("-60.0%", text)
-        self.assertIn("빠진 내용 확인 필요", text)
+        self.assertIn("Removed / Reorganized Sections", text)
 
 
 if __name__ == "__main__":

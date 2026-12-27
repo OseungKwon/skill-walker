@@ -40,14 +40,14 @@ def run_auto(
     render_improvement: Callable[[str, dict[str, Any], str], str],
     refresh_dashboard: Callable[[], None],
 ) -> int:
-    print(f"자동 진화 (auto): {name} (모드={mode}, Track={tracks}, cli={cli_name}, 모델={model or 'default'})")
-    print("  단계: 1) 후보 생성(evolve) → 2) holdout Arena → 3) 통과 가능 후보 검증(verify) → 4) 최종 요약 1장")
+    print(f"Auto pipeline: {name} (mode={mode}, tracks={tracks}, cli={cli_name}, model={model or 'default'})")
+    print("  Stages: 1) evolve -> 2) holdout Arena -> 3) verify eligible candidate -> 4) final summary")
     if dry_run:
-        print("\n[dry-run] 실제 호출 없이 파이프라인 계획만 확인했다.")
+        print("\n[dry-run] Pipeline plan verified; no CLI calls made.")
         return 0
 
     for _n in prepare_asset(asset_dir):
-        print(f"  [사전 정리] {_n}")
+        print(f"  [prep] {_n}")
 
     run_id = new_run_id()
     now_iso = dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -103,17 +103,17 @@ def run_auto(
         except Exception as exc:
             stage_seconds["evolve"] = time.monotonic() - stage_start
             err_msg = str(exc)
-            print(f"오류: 후보 생성(evolve) 중 예외 발생: {err_msg}", file=sys.stderr)
+            print(f"Error: exception during evolve: {err_msg}", file=sys.stderr)
             if "authentication required" in err_msg.lower():
-                print("안내: CLI 인증이 필요합니다. 로컬 터미널에서 로그인 상태를 확인하고 일반 권한으로 실행하세요.", file=sys.stderr)
+                print("Hint: CLI authentication required. Check login status in your terminal.", file=sys.stderr)
             auto_record["stages"]["evolve"] = "failed"
-            _finish_auto("failed", f"후보 생성(evolve) 오류: {err_msg[:240]}")
+            _finish_auto("failed", f"evolve error: {err_msg[:240]}")
             return 1
         stage_seconds["evolve"] = time.monotonic() - stage_start
         auto_record["stages"]["evolve"] = "succeeded" if rc == 0 else "failed"
         write_history("auto", run_id, auto_record)
         if rc != 0:
-            _finish_auto("failed", "후보 생성(evolve) 실패")
+            _finish_auto("failed", "evolve failed")
             return rc
 
     # Step 2: holdout Arena
@@ -145,7 +145,7 @@ def run_auto(
     if reused:
         auto_record["stages"]["arena"] = "reused"
         auto_record["arena_run_id"] = rep["run_id"]
-        print("  기존 최종 비교 결과와 현재 검증 증거로 승격 판단을 갱신한다.")
+        print("  Reusing latest holdout scores with current verification evidence.")
     else:
         stage_start = time.monotonic()
         try:
@@ -153,30 +153,30 @@ def run_auto(
         except Exception as exc:
             stage_seconds["holdout"] = time.monotonic() - stage_start
             err_msg = str(exc)
-            print(f"오류: holdout Arena 중 예외 발생: {err_msg}", file=sys.stderr)
+            print(f"Error: exception during holdout Arena: {err_msg}", file=sys.stderr)
             auto_record["stages"]["arena"] = "failed"
-            _finish_auto("failed", f"holdout Arena 오류: {err_msg[:240]}")
+            _finish_auto("failed", f"holdout Arena error: {err_msg[:240]}")
             return 1
         stage_seconds["holdout"] = time.monotonic() - stage_start
         auto_record["stages"]["arena"] = "succeeded" if rc == 0 else "failed"
         auto_record["arena_run_id"] = str(getattr(arena_ns, "arena_run_id", "") or "")
         write_history("auto", run_id, auto_record)
         if rc != 0:
-            _finish_auto("failed", "holdout Arena 실행 실패")
+            _finish_auto("failed", "holdout Arena failed")
             return rc
 
         rep = load_result(report_path)
         if not auto_record["arena_run_id"] or rep.get("run_id") != auto_record["arena_run_id"]:
-            print("오류: 이번 holdout 실행의 리포트를 찾을 수 없다.", file=sys.stderr)
-            _finish_auto("failed", "이번 holdout Arena 리포트 누락 또는 불일치")
+            print("Error: could not find report for this holdout Arena run.", file=sys.stderr)
+            _finish_auto("failed", "holdout Arena report missing or mismatched")
             return 1
     by_id = {s["id"]: s for s in rep.get("summaries", []) if isinstance(s, dict)}
     champ_row = by_id.get("champion")
     challengers = [s for s in rep.get("summaries", []) if str(s.get("id", "")).startswith("challenger_")]
     if not challengers:
         auto_record["stages"]["verify"] = "skipped"
-        print("\n[요약] 비교할 challenger 후보가 없다.")
-        _finish_auto("succeeded", "비교할 challenger 후보 없음")
+        print("\n[Summary] No challenger candidates to compare.")
+        _finish_auto("succeeded", "no challenger candidates")
         return 0
     # Screen only conditions that a new independent review cannot change.
     blockers: dict[str, str] = {}
@@ -202,7 +202,7 @@ def run_auto(
         auto_record["stages"]["verify"] = "skipped"
     elif not viable:
         auto_record["stages"]["verify"] = "skipped"
-        print("  최종 비교에서 반영 조건을 충족할 수 있는 후보가 없어 후속 평가와 독립 검증을 생략한다.")
+        print("  No challenger is eligible for promotion on holdout; skipping dev eval and independent verify.")
     elif not skip_verify:
         req_path = asset_dir / "requirements.json"
         if req_path.is_file():
@@ -232,7 +232,7 @@ def run_auto(
             try:
                 dev_rc = evaluate(dev_ns)
             except Exception as exc:
-                print(f"오류: dev Arena 중 예외 발생: {exc}", file=sys.stderr)
+                print(f"Error: exception during dev Arena: {exc}", file=sys.stderr)
                 dev_rc = 1
             finally:
                 stage_seconds["dev"] = time.monotonic() - stage_start
@@ -240,7 +240,7 @@ def run_auto(
                 dev_rep_path = reports_dir / f"{name}-dev-{cli_name}-result.json"
                 if dev_rep_path.is_file():
                     dev_rep = json.loads(dev_rep_path.read_text(encoding="utf-8"))
-                    lines = [f"# {best_id} dev Arena 실제 출력 증거\n"]
+                    lines = [f"# {best_id} dev Arena output evidence\n"]
                     for r in dev_rep.get("details", []):
                         cid = r.get("case_id", "")
                         out = str(r.get("output", "")).strip()
@@ -266,7 +266,7 @@ def run_auto(
                     try:
                         v_rc = verify(verify_ns)
                     except Exception as exc:
-                        print(f"오류: 독립 검증(verify) 중 예외 발생: {exc}", file=sys.stderr)
+                        print(f"Error: exception during verify: {exc}", file=sys.stderr)
                         v_rc = 1
                     finally:
                         stage_seconds["verify"] = time.monotonic() - stage_start
@@ -291,22 +291,22 @@ def run_auto(
     b_chars = int(best.get("prompt_chars", 0))
     len_pct = ((b_chars - c_chars) / c_chars * 100.0) if c_chars > 0 else 0.0
 
-    print("\n=== 자동 진화 최종 요약 (결정 1회) ===")
-    candidate_label = "검토 후보" if viable else "비교 후보"
-    print(f"  {candidate_label} : {best_id} (모드={mode}, 검증={verify_status})")
-    print(f"  성능 비교 : Champion {c_score:.1f} ({c_chars}자) → {best_id} {b_score:.1f} ({b_chars}자, {len_pct:+.1f}%)")
-    print(f"  승격 판단 : {reason}")
+    print("\n=== Auto Pipeline Summary (1 decision) ===")
+    candidate_label = "Candidate" if viable else "Best seen"
+    print(f"  {candidate_label:<10}: {best_id} (mode={mode}, verify={verify_status})")
+    print(f"  Comparison: Champion {c_score:.1f} ({c_chars} chars) -> {best_id} {b_score:.1f} ({b_chars} chars, {len_pct:+.1f}%)")
+    print(f"  Decision  : {reason}")
     if ok:
-        print(f"  적용 명령 : {walker_command} promote {name} {best_id} --mode {mode} --apply")
+        print(f"  Apply cmd : {walker_command} promote {name} {best_id} --mode {mode} --apply")
     else:
-        print(f"  미리보기  : {walker_command} promote {name} {best_id} --mode {mode}")
+        print(f"  Preview   : {walker_command} promote {name} {best_id} --mode {mode}")
     try:
         _imp = render_improvement(name, rep, best_id)
         if _imp:
             (reports_dir / f"{name}-improvement.md").write_text(_imp, encoding="utf-8")
-            print("\n=== 무엇이 개선됐나 ===")
+            print("\n=== Improvement Details ===")
             print(_imp)
     except Exception as exc:  # report must never break the pipeline
-        print(f"안내: 개선 리포트 생성 실패: {exc}", file=sys.stderr)
+        print(f"Note: failed to write improvement report: {exc}", file=sys.stderr)
     refresh_dashboard()
     return 0

@@ -209,8 +209,8 @@ class V04Tests(unittest.TestCase):
             "triage_reason": "challenger_a · 필수 동작의 독립 검증이 필요합니다.",
         }
         md = build_asset_report_markdown(asset, [report], [])
-        self.assertIn("반영 조건 점검", md)
-        self.assertIn("토큰·시간 예산 검증", md)
+        self.assertIn("Promotion Gate Checklist", md)
+        self.assertIn("Token & time budget check", md)
         self.assertIn("core-north-star", md)
         self.assertIn("abcdef123456", md)
 
@@ -218,14 +218,14 @@ class V04Tests(unittest.TestCase):
         # missing
         hh_missing = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_missing["status"], "missing")
-        self.assertEqual(hh_missing["summary"], "없음 [미등록]")
+        self.assertEqual(hh_missing["summary"], "none [missing]")
 
         # empty
         holdout = self.asset / "evals" / "holdout.yaml"
         holdout.write_text("# empty\n", encoding="utf-8")
         hh_empty = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_empty["status"], "empty")
-        self.assertEqual(hh_empty["summary"], "0건 [공백]")
+        self.assertEqual(hh_empty["summary"], "0 cases [empty]")
 
         # thin (2 cases) with secret payload that must NEVER appear in status/walk output
         secret = "TOP_SECRET_HOLDOUT_STRING_XYZ"
@@ -236,7 +236,7 @@ class V04Tests(unittest.TestCase):
         )
         hh_thin = asset_commands._holdout_health(self.asset)
         self.assertEqual(hh_thin["status"], "thin")
-        self.assertIn("2건 [부족]", hh_thin["summary"])
+        self.assertIn("2 cases [thin]", hh_thin["summary"])
 
         # stale (3 cases, mtime 45 days ago)
         holdout.write_text(
@@ -249,14 +249,14 @@ class V04Tests(unittest.TestCase):
         os.utime(holdout, (old_ts, old_ts))
         hh_stale = asset_commands._holdout_health(self.asset, stale_days=30)
         self.assertEqual(hh_stale["status"], "stale")
-        self.assertIn("3건 (45d [정체])", hh_stale["summary"])
+        self.assertIn("3 cases (45d [stale])", hh_stale["summary"])
 
         # status & walk --dry-run display metadata without leaking holdout contents
         buf_status = io.StringIO()
         with contextlib.redirect_stdout(buf_status):
             rc_s = walker.main(["--home", str(self.home), "status"])
         self.assertEqual(rc_s, 0)
-        self.assertIn("holdout: 3건 (45d [정체])", buf_status.getvalue())
+        self.assertIn("holdout: 3 cases (45d [stale])", buf_status.getvalue())
         self.assertNotIn(secret, buf_status.getvalue())
 
         buf_walk = io.StringIO()
@@ -264,7 +264,7 @@ class V04Tests(unittest.TestCase):
             rc_w = walker.main(["--home", str(self.home), "walk", "--dry-run"])
         self.assertEqual(rc_w, 0)
         self.assertIn("holdout", buf_walk.getvalue())
-        self.assertIn("3건 (45d [정체])", buf_walk.getvalue())
+        self.assertIn("3 cases (45d [stale])", buf_walk.getvalue())
         self.assertNotIn(secret, buf_walk.getvalue())
 
         # ok (3 cases, fresh mtime)
@@ -272,7 +272,7 @@ class V04Tests(unittest.TestCase):
         os.utime(holdout, (now_ts, now_ts))
         hh_ok = asset_commands._holdout_health(self.asset, stale_days=30)
         self.assertEqual(hh_ok["status"], "ok")
-        self.assertEqual(hh_ok["summary"], "3건 (0d)")
+        self.assertEqual(hh_ok["summary"], "3 cases (0d)")
 
     def test_evolve_track_a_package_and_single_file(self) -> None:
         self._approve_contract()
@@ -398,7 +398,7 @@ class V04Tests(unittest.TestCase):
         self.assertIn("champion", out)
         self.assertIn("bare", out)
         self.assertNotIn("challenger_a", out)
-        self.assertIn("생성 4회 + 채점 4회", out)
+        self.assertIn("4 gen + 4 judge", out)
 
         rc_bad = walker.main([
             "--home", str(self.home),
@@ -422,8 +422,8 @@ class V04Tests(unittest.TestCase):
         self.assertNotIn("- body2", out_rule)
         self.assertNotIn("- body3", out_rule)
         self.assertNotIn("- body4", out_rule)
-        self.assertIn("비관련 태그 카드 인덱스", out_rule)
-        self.assertIn("비활성 카드 인덱스", out_rule)
+        self.assertIn("Unrelated-Tag Card Index", out_rule)
+        self.assertIn("Inactive Card Index", out_rule)
         self.assertIn("P-04. Old (`retired`)", out_rule)
 
         out_skill = evolution._summarize_active_radar(sample, asset_kind="skill")
@@ -439,10 +439,10 @@ class V04Tests(unittest.TestCase):
         )
         warnings = evolution._lint_radar_markdown(sample, active_cap=2)
         joined = "\n".join(warnings)
-        self.assertIn("P-01. MissingStatus: status 필드 누락", joined)
-        self.assertIn("P-02. MissingTags: tags 필드 누락", joined)
-        self.assertIn("P-03. RootUrl: 출처 URL이 도메인 루트뿐임", joined)
-        self.assertIn("활성 계열 카드 3장 > 상한 2장", joined)
+        self.assertIn("P-01. MissingStatus: missing status field", joined)
+        self.assertIn("P-02. MissingTags: missing tags field", joined)
+        self.assertIn("P-03. RootUrl: source URL is domain root only", joined)
+        self.assertIn("Active cards 3 > cap 2", joined)
         self.assertNotIn("P-04. Valid", joined)
 
     def test_decode_agy_stream_extracts_response_and_usage(self) -> None:
@@ -508,8 +508,8 @@ class V04Tests(unittest.TestCase):
         ok, reason, badges = promotion._evaluate_fast_gate(champ, better, "PASS")
         self.assertTrue(ok)
         self.assertIn("PASS (fast mode", reason)
-        self.assertIn("예산 카운터 추정치 포함", badges)
-        self.assertIn("holdout 표본 부족(2건)", badges)
+        self.assertIn("estimated budget counters", badges)
+        self.assertIn("small holdout sample (2)", badges)
 
         regressed = {"avg_score": 89.0, "prompt_chars": 2000, "total": 2, "passed": 2, "errors": 0}
         ok_reg, reason_reg, _ = promotion._evaluate_fast_gate(champ, regressed, "PASS")
@@ -525,8 +525,8 @@ class V04Tests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             rc = walker.main(["--home", str(self.home), "auto", "demo", "--dry-run"])
         self.assertEqual(rc, 0)
-        self.assertIn("모드=fast", buf.getvalue())
-        self.assertIn("최종 요약 1장", buf.getvalue())
+        self.assertIn("mode=fast", buf.getvalue())
+        self.assertIn("final summary", buf.getvalue())
 
     def test_auto_screens_challengers_before_independent_review(self) -> None:
         self._approve_contract()
@@ -586,9 +586,9 @@ class V04Tests(unittest.TestCase):
                     record = json.loads(record_path.read_text(encoding="utf-8"))
                     self.assertIn("holdout", record["stage_seconds"])
                     report = (reports / "demo-improvement.md").read_text(encoding="utf-8")
-                    self.assertIn("## 무엇이 개선됐나 (케이스별)", report)
-                    self.assertIn("## 효율 변화", report)
-                    self.assertIn("=== 자동 진화 최종 요약 (결정 1회) ===", stdout.getvalue())
+                    self.assertIn("## What Improved (by case)", report)
+                    self.assertIn("## Efficiency Delta", report)
+                    self.assertIn("=== Auto Pipeline Summary (1 decision) ===", stdout.getvalue())
                     if candidate is None:
                         self.assertEqual([c.args[0].split for c in arena.call_args_list], ["holdout"])
                         verify.assert_not_called()
@@ -596,7 +596,7 @@ class V04Tests(unittest.TestCase):
                         self.assertEqual(record["verify_status"], "SKIPPED")
                         self.assertNotIn("dev", record["stage_seconds"])
                         self.assertNotIn("verify", record["stage_seconds"])
-                        self.assertIn("후속 평가와 독립 검증을 생략한다", stdout.getvalue())
+                        self.assertIn("skipping dev eval and independent verify", stdout.getvalue())
                         self.assertFalse(record["promote_ok"])
                     else:
                         self.assertEqual([c.args[0].split for c in arena.call_args_list], ["holdout", "dev"])
@@ -659,9 +659,9 @@ class V04Tests(unittest.TestCase):
         }
         briefing_md = build_briefing_markdown(payload)
         self.assertIn("# skill-walker brief", briefing_md)
-        self.assertIn("승격 검토 준비 완료", briefing_md)
-        self.assertIn("+12.0점", briefing_md)
-        self.assertIn("자동 진화 성공", briefing_md)
+        self.assertIn("ready for promotion review", briefing_md)
+        self.assertIn("+12.0pt", briefing_md)
+        self.assertIn("auto succeeded", briefing_md)
         self.assertNotIn("python3 /tmp/walker.py", briefing_md)
 
         reports_dir = self.home / "reports"

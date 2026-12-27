@@ -54,7 +54,7 @@ def _resolve_cli_model(
                     return str(parsed["model"]).strip(), "~/.claude/settings.json"
             except json.JSONDecodeError:
                 pass
-    return f"{cli_name} default (미보고)", "cli_default"
+    return f"{cli_name} default (unreported)", "cli_default"
 
 
 def _arena_snapshot(eval_path, cases, candidate_specs):
@@ -254,12 +254,12 @@ class Arena:
     def run(self, args: argparse.Namespace) -> int:
         asset_dir = self.assets_dir / args.name
         if not asset_dir.is_dir():
-            print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({self.assets_dir})", file=sys.stderr)
+            print(f"Error: asset '{args.name}' not found ({self.assets_dir})", file=sys.stderr)
             return 1
 
         meta_path = asset_dir / "meta.yaml"
         if not meta_path.exists():
-            print(f"오류: {meta_path} 파일이 없다", file=sys.stderr)
+            print(f"Error: missing {meta_path}", file=sys.stderr)
             return 1
         meta = self.read_config(meta_path)
         cfg = self.read_config(self.config_path)
@@ -267,13 +267,13 @@ class Arena:
         eval_path = asset_dir / "evals" / f"{args.split}.yaml"
         cases = self.read_cases(eval_path)
         if not cases:
-            print(f"오류: {eval_path}에 평가 케이스가 없다", file=sys.stderr)
+            print(f"Error: no eval cases in {eval_path}", file=sys.stderr)
             return 1
 
         champion_path = self.resolve_champion(asset_dir, meta)
         if champion_path is None:
             print(
-                f"오류: Champion 파일을 찾을 수 없다 (source_path={meta.get('source_path', '')}, entry_file={meta.get('entry_file', 'SKILL.md')})",
+                f"Error: Champion file not found (source_path={meta.get('source_path', '')}, entry_file={meta.get('entry_file', 'SKILL.md')})",
                 file=sys.stderr,
             )
             return 1
@@ -287,21 +287,21 @@ class Arena:
         champion_text = champion_path.read_text(encoding="utf-8")
 
         candidate_specs: list[tuple[str, str, str, str]] = [
-            ("champion", str(champion_path), "현재 운영 버전", champion_text),
-            ("bare", "<none>", f"스킬 없는 대조군 ({cli_name if engine == 'cli' else bare_model})", ""),
+            ("champion", str(champion_path), "Current Champion", champion_text),
+            ("bare", "<none>", f"No-skill baseline ({cli_name if engine == 'cli' else bare_model})", ""),
         ]
         candidates_dir = asset_dir / "candidates"
         if candidates_dir.is_dir():
             for cand_file in sorted(candidates_dir.glob("challenger_*.md")):
                 cand_text = cand_file.read_text(encoding="utf-8")
-                candidate_specs.append((cand_file.stem, str(cand_file), "진화 후보", cand_text))
+                candidate_specs.append((cand_file.stem, str(cand_file), "Evolved candidate", cand_text))
 
         if candidates_dir.is_dir():
             packaged = set()
             for entry in sorted(candidates_dir.glob("challenger_*/SKILL.md")):
                 bundle_files(entry)  # reject malformed/escaping manifests before execution
                 packaged.add(entry.parent.name)
-                candidate_specs.append((entry.parent.name, str(entry), "패키지 후보", entry.read_text(encoding="utf-8")))
+                candidate_specs.append((entry.parent.name, str(entry), "Packaged candidate", entry.read_text(encoding="utf-8")))
             candidate_specs = [spec for spec in candidate_specs if not (spec[0] in packaged and Path(spec[1]).suffix == ".md" and Path(spec[1]).name != "SKILL.md")]
 
         candidates_arg = (getattr(args, "candidates", "") or "").strip()
@@ -312,7 +312,7 @@ class Arena:
             if missing or not requested:
                 available = ", ".join(spec_by_id.keys())
                 print(
-                    f"오류: --candidates '{candidates_arg}'에 없는 후보가 포함됐다 ({', '.join(missing) or '빈 목록'}). 사용 가능: {available}",
+                    f"Error: --candidates '{candidates_arg}' includes unknown id(s) ({', '.join(missing) or 'empty'}). Available: {available}",
                     file=sys.stderr,
                 )
                 return 1
@@ -377,19 +377,19 @@ class Arena:
 
         cmd = ["npx", "--yes", "promptfoo@latest", "eval", "-c", str(generated_cfg_path)]
 
-        print(f"Arena: {args.name} (종류={meta.get('kind', 'unknown')}, 평가셋={args.split}, 엔진=promptfoo)")
-        print(f"평가셋 : {eval_path} ({len(cases)}건)")
-        print(f"프로바이더 : {provider}")
-        print(f"설정 파일  : {generated_cfg_path}")
-        print("후보:")
+        print(f"Arena: {args.name} (kind={meta.get('kind', 'unknown')}, split={args.split}, engine=promptfoo)")
+        print(f"Eval suite : {eval_path} ({len(cases)} cases)")
+        print(f"Provider   : {provider}")
+        print(f"Config     : {generated_cfg_path}")
+        print("Candidates:")
         self.print_table(
-            ["후보", "역할", "경로"],
+            ["Candidate", "Role", "Path"],
             [[cid, desc, path] for cid, path, desc, _ in candidate_specs],
         )
-        print(f"\n명령: {' '.join(cmd)}")
+        print(f"\nCommand: {' '.join(cmd)}")
 
         if args.dry_run:
-            print("\n[dry-run] Promptfoo 설정만 생성했고 실행하지 않았다.")
+            print("\n[dry-run] Generated Promptfoo config only; skipped execution.")
             return 0
 
         proc = subprocess.run(cmd, cwd=self.root_dir, check=False)

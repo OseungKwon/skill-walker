@@ -48,11 +48,11 @@ def cmd_auto(args: argparse.Namespace) -> int:
     """Single-command pipeline: evolve -> holdout arena -> auto dev evidence/verify -> summary card."""
     asset_dir = workspace.ASSETS_DIR / args.name
     if not asset_dir.is_dir():
-        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({workspace.ASSETS_DIR})", file=sys.stderr)
+        print(f"Error: asset '{args.name}' not found ({workspace.ASSETS_DIR})", file=sys.stderr)
         return 1
     meta_path = asset_dir / "meta.yaml"
     if not meta_path.is_file():
-        print(f"오류: {meta_path} 파일이 없다", file=sys.stderr)
+        print(f"Error: missing {meta_path}", file=sys.stderr)
         return 1
     meta = parse_simple_mapping_yaml(meta_path)
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
@@ -165,7 +165,7 @@ def _prune_placeholder_cases(asset_dir: Path) -> list[str]:
         if not real or len(real) == len(blocks):
             continue
         path.write_text(header + "".join(real), encoding="utf-8")
-        notes.append(f"{split}: 미작성 템플릿 케이스 {len(blocks) - len(real)}건 자동 제거 (실제 케이스 {len(real)}건 유지)")
+        notes.append(f"{split}: removed {len(blocks) - len(real)} template placeholder case(s) ({len(real)} real case(s) kept)")
     return notes
 
 
@@ -177,9 +177,9 @@ def _sync_stub_entry(asset_dir: Path, meta: dict[str, Any]) -> list[str]:
     live = _find_live_skill_file(str(meta.get("name", asset_dir.name)))
     if entry.is_file() and entry.stat().st_size < 400 and live and live.is_file() and live.stat().st_size > entry.stat().st_size:
         entry.write_text(live.read_text(encoding="utf-8"), encoding="utf-8")
-        notes.append(f"등록 자산 본문이 스텁이라 실제 스킬({live})에서 자동 동기화")
+        notes.append(f"synced stub asset body from live skill file ({live})")
     if (champ is None or not champ.is_file()) and live and live.is_file():
-        notes.append(f"source_path 접근 불가 → 실제 스킬 파일 사용 권장: {live}")
+        notes.append(f"source_path unreachable -> recommend using live skill file: {live}")
     return notes
 
 
@@ -198,7 +198,7 @@ def _prep_asset(asset_dir: Path) -> list[str]:
     if req.is_file():
         try:
             if not json.loads(req.read_text(encoding="utf-8")).get("approved"):
-                notes.append("필수 규칙 미승인: 초안 확인 후 승인 필요 (유일한 사람 확인 지점)")
+                notes.append("behavior contract unapproved: review and approve draft (single human checkpoint)")
         except (OSError, ValueError):
             pass
     return notes
@@ -207,11 +207,11 @@ def _prep_asset(asset_dir: Path) -> list[str]:
 def cmd_prep(args: argparse.Namespace) -> int:
     asset_dir = workspace.ASSETS_DIR / args.name
     if not asset_dir.is_dir():
-        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({workspace.ASSETS_DIR})", file=sys.stderr)
+        print(f"Error: asset '{args.name}' not found ({workspace.ASSETS_DIR})", file=sys.stderr)
         return 1
     notes = _prep_asset(asset_dir)
-    print(f"사전 정리 (prep): {args.name}")
-    for n in notes or ["정리할 항목 없음"]:
+    print(f"Pre-eval prep: {args.name}")
+    for n in notes or ["Nothing to clean up"]:
         print(f"  - {n}")
     return 0
 
@@ -282,7 +282,7 @@ def _walk_stage(command, args: argparse.Namespace) -> str:
     try:
         return "succeeded" if command(args) == 0 else "failed"
     except Exception as exc:
-        print(f"순회 단계 실패 ({command.__name__}): {exc}", file=sys.stderr)
+        print(f"Walk stage failed ({command.__name__}): {exc}", file=sys.stderr)
         return "failed"
 
 
@@ -301,16 +301,16 @@ def cmd_walk(args: argparse.Namespace) -> int:
         if unreg:
             added = _register_discovered_skills(unreg, dry_run=bool(args.dry_run))
             if added:
-                prefix = "[dry-run] 자동 편입 예정" if args.dry_run else "미등록 로컬 스킬 자동 편입"
-                print(f"{prefix} ({len(added)}개): {', '.join(added)}")
+                prefix = "[dry-run] Would auto-register" if args.dry_run else "Auto-registered local skills"
+                print(f"{prefix} ({len(added)}): {', '.join(added)}")
         collisions = portfolio.get("collisions") or []
         if collisions:
             high_cnt = sum(1 for c in collisions if c["severity"] == "high")
-            print(f"포트폴리오 진단: 트리거 충돌 의심 {len(collisions)}쌍 (높음 {high_cnt}쌍)")
+            print(f"Portfolio diagnostics: {len(collisions)} potential collision pair(s) ({high_cnt} high)")
 
     assets = iter_assets()
     if not assets:
-        print(f"등록된 자산이 없다 ({workspace.ASSETS_DIR}).")
+        print(f"No registered assets ({workspace.ASSETS_DIR}).")
         return 0
 
     walk_state = _load_json_state(workspace.WALK_STATE_PATH)
@@ -340,19 +340,19 @@ def cmd_walk(args: argparse.Namespace) -> int:
             [
                 asset_dir.name,
                 str(meta.get("kind", "unknown")),
-                "대상" if is_dirty else "-",
+                "yes" if is_dirty else "-",
                 hh["summary"],
-                ", ".join(reasons) if reasons else "변경 없음",
+                ", ".join(reasons) if reasons else "unchanged",
             ]
         )
 
     dirty_items = [item for item in plan if item[2]]
-    print(f"순회: 홈={workspace.HOME_DIR} (cli={cli_name}, stale_days={stale_days}, 방식={'전체' if args.all else '변경 감지'})")
-    _print_table(["자산", "종류", "순회", "holdout", "사유"], rows)
-    print(f"\n순회 대상: {len(dirty_items)} / {len(plan)}개")
+    print(f"Walk: home={workspace.HOME_DIR} (cli={cli_name}, stale_days={stale_days}, mode={'all' if args.all else 'dirty-only'})")
+    _print_table(["Asset", "Kind", "Walk", "holdout", "Reason"], rows)
+    print(f"\nQueued: {len(dirty_items)} / {len(plan)}")
 
     if args.dry_run:
-        print("[dry-run] 순회 계획만 확인했고 실행하지 않았다.")
+        print("[dry-run] Walk plan verified; skipped execution.")
         return 0
 
     run_id = _history_id()
@@ -368,7 +368,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
     _write_history("walk", run_id, walk_record)
 
     if not args.skip_radar:
-        print("\n=== 1단계: 레이더 ===", flush=True)
+        print("\n=== Stage 1: Radar ===", flush=True)
         walk_record["radar"] = _walk_stage(
             cmd_radar, argparse.Namespace(cli=cli_name, model=model, effort=effort, topic="", dry_run=False)
         )
@@ -377,7 +377,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
 
     for asset_dir, _meta, reasons, src_hash, dev_hash in dirty_items:
         name = asset_dir.name
-        print(f"\n=== 순회: {name} ({', '.join(reasons)}) ===", flush=True)
+        print(f"\n=== Walk: {name} ({', '.join(reasons)}) ===", flush=True)
         item = walk_record["assets"][name]
         item["evolve"] = "skipped"
         if not args.arena_only:
@@ -402,7 +402,7 @@ def cmd_walk(args: argparse.Namespace) -> int:
         item["status"] = "failed" if "failed" in (item["evolve"], item["arena"]) else "succeeded"
         briefing_rows.append({
             "asset": name, "reasons": ", ".join(reasons),
-            "verdict": arena_record.get("verdict", "Arena 실패"),
+            "verdict": arena_record.get("verdict", "Arena failed"),
             "promotion": arena_record.get("promotion", "-"),
         })
         if item["status"] == "succeeded":
@@ -428,13 +428,13 @@ def cmd_walk(args: argparse.Namespace) -> int:
     workspace.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     briefing_path = workspace.REPORTS_DIR / f"walk-{dt.date.today().isoformat()}.md"
     lines = [
-        f"# skill-walker 순회 브리핑 ({dt.date.today().isoformat()})",
+        f"# skill-walker Walk Briefing ({dt.date.today().isoformat()})",
         "",
-        f"- 개인 데이터 홈: `{workspace.HOME_DIR}`",
+        f"- Data home: `{workspace.HOME_DIR}`",
         f"- CLI: `{cli_name}`",
-        f"- 순회 대상: {len(dirty_items)} / {len(plan)}개",
+        f"- Queued: {len(dirty_items)} / {len(plan)}",
         "",
-        "| 자산 | 사유 | 스킬 필요성 점검 | 승격 판정 |",
+        "| Asset | Reason | Baseline Check | Promotion Decision |",
         "| :--- | :--- | :--- | :--- |",
     ]
     for br in briefing_rows:
@@ -442,16 +442,16 @@ def cmd_walk(args: argparse.Namespace) -> int:
             f"| `{br['asset']}` | {br['reasons']} | {br['verdict']} | {br['promotion']} |"
         )
     if not briefing_rows:
-        lines.append("| (없음) | 변경 없음 | - | - |")
+        lines.append("| (none) | unchanged | - | - |")
     if holdout_warnings:
         lines.extend([
             "",
-            f"## holdout 건강도 경고 (기준: {holdout_stale_days}일 / 최소 3건)",
+            f"## Holdout Health Warnings (threshold: {holdout_stale_days}d / min 3 cases)",
             "",
         ])
         for w_name, w_hh in holdout_warnings:
             lines.append(f"- `{w_name}`: {w_hh['summary']}")
     briefing_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"\n브리핑을 저장했다: {briefing_path}")
+    print(f"\nSaved walk briefing: {briefing_path}")
     workspace._auto_refresh_dashboard()
     return 1 if failed else 0

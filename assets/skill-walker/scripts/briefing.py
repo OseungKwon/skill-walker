@@ -60,47 +60,47 @@ def _build_improvement_report(asset: str, rep: dict[str, Any], cand_id: str) -> 
     def pct(new: float, old: float) -> str:
         return f"{(new - old) / old * 100:+.1f}%" if old else "-"
 
-    lines = [f"# {asset} 개선 결과: champion → {cand_id}", ""]
-    lines.append("## 한 줄 결론")
+    lines = [f"# {asset} Improvement Report: champion -> {cand_id}", ""]
+    lines.append("## Summary")
     gains = []
     if improved:
-        gains.append(f"실제 케이스 {len(improved)}건에서 점수 상승")
+        gains.append(f"score improved on {len(improved)} case(s)")
     if cand["prompt_chars"] < champ["prompt_chars"]:
-        gains.append(f"규칙 길이 {pct(cand['prompt_chars'], champ['prompt_chars'])}")
+        gains.append(f"length {pct(cand['prompt_chars'], champ['prompt_chars'])}")
     if cand.get("avg_tokens", 0) < champ.get("avg_tokens", 0):
-        gains.append(f"평균 토큰 {pct(cand['avg_tokens'], champ['avg_tokens'])}")
-    lines.append(f"**{', '.join(gains) if gains else '유의미한 개선 없음'}** (점수 {champ['avg_score']:.1f} → {cand['avg_score']:.1f}, 통과 {champ['passed']}/{champ['total']} → {cand['passed']}/{cand['total']})")
-    lines += ["", "## 무엇이 개선됐나 (케이스별)"]
+        gains.append(f"avg tokens {pct(cand['avg_tokens'], champ['avg_tokens'])}")
+    lines.append(f"**{', '.join(gains) if gains else 'No meaningful improvement'}** (score {champ['avg_score']:.1f} -> {cand['avg_score']:.1f}, pass {champ['passed']}/{champ['total']} -> {cand['passed']}/{cand['total']})")
+    lines += ["", "## What Improved (by case)"]
     if not improved:
-        lines.append("- 점수가 오른 케이스 없음")
+        lines.append("- No cases improved")
     for cid, a, b, delta in improved:
-        lines.append(f"- **{cid}** {a['score']} → {b['score']} ({delta:+.0f}점, {'미통과→통과' if (not a.get('pass') and b.get('pass')) else '통과 유지'})")
-        lines.append(f"  - 입력: {_short(b.get('input', ''))}")
-        lines.append(f"  - 이전 문제: {_short(a.get('reason', ''), 140)}")
-        lines.append(f"  - 지금: {_short(b.get('reason', ''), 140)}")
+        lines.append(f"- **{cid}** {a['score']} -> {b['score']} ({delta:+.0f}pt, {'FAIL->PASS' if (not a.get('pass') and b.get('pass')) else 'PASS kept'})")
+        lines.append(f"  - Input: {_short(b.get('input', ''))}")
+        lines.append(f"  - Before: {_short(a.get('reason', ''), 140)}")
+        lines.append(f"  - Now: {_short(b.get('reason', ''), 140)}")
     if regressed:
-        lines += ["", "## 후퇴한 케이스 (주의)"]
+        lines += ["", "## Regressed Cases (warning)"]
         for cid, a, b, delta in regressed:
-            lines.append(f"- **{cid}** {a['score']} → {b['score']} ({delta:+.0f}점): {_short(b.get('reason', ''), 140)}")
+            lines.append(f"- **{cid}** {a['score']} -> {b['score']} ({delta:+.0f}pt): {_short(b.get('reason', ''), 140)}")
     if same:
-        lines += ["", f"## 변화 없음: {', '.join(c for c, *_ in same)}"]
-    lines += ["", "## 효율 변화", "| 항목 | champion | " + cand_id + " | 변화 |", "| :-- | --: | --: | --: |"]
-    for label, key, fmt in (("규칙 길이(자)", "prompt_chars", "{:.0f}"), ("평균 토큰", "avg_tokens", "{:.0f}"), ("평균 지연(초)", "avg_latency", "{:.1f}"), ("추정 비용($)", "total_cost_usd", "{:.4f}")):
+        lines += ["", f"## Unchanged: {', '.join(c for c, *_ in same)}"]
+    lines += ["", "## Efficiency Delta", "| Metric | champion | " + cand_id + " | Delta |", "| :-- | --: | --: | --: |"]
+    for label, key, fmt in (("Prompt length (chars)", "prompt_chars", "{:.0f}"), ("Avg tokens", "avg_tokens", "{:.0f}"), ("Avg latency (s)", "avg_latency", "{:.1f}"), ("Est. cost ($)", "total_cost_usd", "{:.4f}")):
         o, n = float(champ.get(key, 0) or 0), float(cand.get(key, 0) or 0)
         lines.append(f"| {label} | {fmt.format(o)} | {fmt.format(n)} | {pct(n, o)} |")
     removed = [x for x in rep.get("section_diffs", {}).get(cand_id, []) if x.get("status") == "removed"]
     added = [x for x in rep.get("section_diffs", {}).get(cand_id, []) if x.get("status") == "added"]
     if removed:
-        lines += ["", "## 빠진 내용 확인 필요 (제목 변경·병합 포함, 필수 규칙 밖 동작이 사라지지 않았는지 사람이 1회 확인)"]
-        lines.append(f"- 기존 섹션 {len(removed)}개 → 새 섹션 {len(added)}개로 재구성")
+        lines += ["", "## Removed / Reorganized Sections (human check needed)"]
+        lines.append(f"- {len(removed)} prior section(s) reorganized into {len(added)} new section(s)")
         for x in removed:
-            lines.append(f"  - 삭제/개편: {x.get('heading')} ({x.get('champ_chars')}자)")
+            lines.append(f"  - Removed/renamed: {x.get('heading')} ({x.get('champ_chars')} chars)")
     if abs(float(cand["avg_score"]) - float(champ["avg_score"])) < 1e-9:
-        lines += ["", "> 참고: 점수가 동점이므로 이번 개선의 핵심은 점수가 아니라 효율(길이·토큰) 및 필수 규칙 유지입니다. 평가셋이 포화되면 더 어려운 케이스 추가를 권장합니다."]
+        lines += ["", "> Note: scores are tied, so this change focuses on efficiency (length/tokens) while preserving required behavior. Consider adding harder eval cases if the suite is saturated."]
     gate = rep.get("promotion_gates", {}).get(cand_id, {})
     reqs = gate.get("requirements", [])
     if reqs:
-        lines += ["", "## 지켜야 할 필수 규칙 (유지 확인)"]
+        lines += ["", "## Required Behavior Contract"]
         for r in reqs:
             lines.append(f"- [{r.get('status')}] `{r.get('id')}`")
     return "\n".join(lines) + "\n"
@@ -111,18 +111,18 @@ def cmd_improve(args: argparse.Namespace) -> int:
     cli_name = workspace.resolve_default_cli(cfg, args.cli)
     path = workspace.REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-result.json"
     if not path.is_file():
-        print(f"오류: Arena 결과가 없다 ({path}). 먼저 arena를 실행한다.", file=sys.stderr)
+        print(f"Error: Arena result not found ({path}). Run arena first.", file=sys.stderr)
         return 1
     rep = json.loads(path.read_text(encoding="utf-8"))
     cand = args.candidate or next((s["id"] for s in rep.get("summaries", []) if s["id"] not in ("champion", "bare")), "")
     text = _build_improvement_report(args.name, rep, cand)
     if not text:
-        print("오류: champion과 후보가 모두 포함된 Arena 결과가 필요하다.", file=sys.stderr)
+        print("Error: Arena result must include both champion and candidate.", file=sys.stderr)
         return 1
     out = workspace.REPORTS_DIR / f"{args.name}-improvement.md"
     out.write_text(text, encoding="utf-8")
     print(text)
-    print(f"저장: {out}")
+    print(f"Saved: {out}")
     return 0
 
 
@@ -136,17 +136,17 @@ def _representative_holdout(report: dict[str, Any]) -> bool:
 def _dashboard_decision(report, asset_dir, champion, candidates, contract, holdout, critic, critic_mtime):
     if not contract["approved"]:
         status = "contract" if contract["exists"] else "contract_missing"
-        return status, "필수 요구사항 계약을 사람이 검토해야 합니다.", ""
+        return status, "Human approval of required behavior contract is pending.", ""
     if not holdout.is_file():
-        return "blind_spot", "holdout 평가셋이 등록되어 있지 않습니다.", ""
+        return "blind_spot", "No holdout eval suite registered.", ""
     if not report:
         if critic and critic.get("verdict") not in CRITIC_NO_ACTION:
             return "critic", critic.get("verdict_summary", ""), ""
-        return "blind_spot", "Champion과 Bare를 모두 평가한 holdout 실행이 필요합니다.", ""
+        return "blind_spot", "Needs a holdout Arena run comparing Champion vs Bare.", ""
 
     rows = {row["id"]: row for row in report["summaries"]}
     if any(rows.get(cid, {}).get("errors") for cid in ("bare", "champion")):
-        return "failed", "Champion 또는 Bare 실행 중 오류가 발생했습니다.", ""
+        return "failed", "Execution errors occurred on Champion or Bare.", ""
 
     gates = report.get("promotion_gates") or {}
     challengers = sorted(
@@ -159,11 +159,11 @@ def _dashboard_decision(report, asset_dir, champion, candidates, contract, holdo
         if cid in candidates and champion:
             ok, reason, _badges = _promotion_decision(report, asset_dir, champion, candidates[cid], cid, "strict")
             if ok:
-                return "promote", f"{cid} 필수 게이트 통과 · 사람 검토 대기", cid
+                return "promote", f"{cid} passed all strict gates · ready for human review", cid
             decisions[cid] = reason
     for cid, reason in decisions.items():
         if "Arena inputs changed" in reason or "binding" in reason:
-            return "stale", "평가 당시 입력과 현재 상태가 일치하지 않습니다.", cid
+            return "stale", "Evaluation inputs changed since the last Arena run.", cid
 
     if critic and critic.get("verdict") not in CRITIC_NO_ACTION:
         try:
@@ -176,20 +176,20 @@ def _dashboard_decision(report, asset_dir, champion, candidates, contract, holdo
     for row in challengers:
         cid = row["id"]
         if row.get("errors") or row.get("passed", 0) < row["total"]:
-            return "failed", f"{cid} · {row.get('passed', 0)}/{row['total']} 통과", cid
+            return "failed", f"{cid} · {row.get('passed', 0)}/{row['total']} passed", cid
         if not row.get("budget_verified") or not rows.get("champion", {}).get("budget_verified"):
-            return "budget", f"{cid} · 실측 예산 검증이 필요합니다.", cid
+            return "budget", f"{cid} · measured budget verification required", cid
         reason = decisions.get(cid, "")
         if "Contract FAIL" in reason:
-            return "rework", f"{cid} · 필수 동작을 충족하지 못했습니다.", cid
+            return "rework", f"{cid} · failed required behavior contract", cid
         if "Contract UNVERIFIED" in reason:
-            return "verify", f"{cid} · 필수 동작의 독립 검증이 필요합니다.", cid
+            return "verify", f"{cid} · independent verification required", cid
         break
     if str(report.get("verdict", "")).startswith("SLEEP-TEST WARNING"):
         return "sleep", report["verdict"], ""
     if not gates:
-        return "legacy", "이전 결과에 필수 게이트 기록이 없습니다.", ""
-    return "healthy", "현재 평가에서 승격을 권고하는 후보가 없습니다.", ""
+        return "legacy", "Legacy report lacks promotion gate metadata.", ""
+    return "healthy", "No candidate currently recommended for promotion.", ""
 
 
 def _decision_stage_for(triage_status: str) -> str:
@@ -258,11 +258,11 @@ def _build_asset_pipeline(
     else:
         s5 = "pending"
     return [
-        {"key": "meta", "label": "메타", "status": s1},
-        {"key": "evals", "label": "평가셋", "status": s2},
-        {"key": "evolve", "label": "후보", "status": s3},
+        {"key": "meta", "label": "Meta", "status": s1},
+        {"key": "evals", "label": "Evals", "status": s2},
+        {"key": "evolve", "label": "Candidates", "status": s3},
         {"key": "arena", "label": "Arena", "status": s4},
-        {"key": "gate", "label": "승격", "status": s5},
+        {"key": "gate", "label": "Gate", "status": s5},
     ]
 
 
@@ -426,7 +426,7 @@ def _collect_dashboard_payload(
                 if ok:
                     if gate_mode == "fast":
                         triage_status, triage_reason, review_candidate = (
-                            "promote", f"{cid} · fast 모드 승격 검토 가능", cid,
+                            "promote", f"{cid} · eligible in fast mode", cid,
                         )
                     break
             if gate_mode == "fast" and not fast_gate["eligible"] and triage_status == "promote":
@@ -506,7 +506,7 @@ def _collect_dashboard_payload(
                 "contract": {"exists": False, "approved": False, "approved_by": "", "requirement_count": 0},
                 "run_indices": related,
                 "triage_status": "archived",
-                "triage_reason": "현재 등록 자산을 찾을 수 없습니다.",
+                "triage_reason": "Registered asset directory not found.",
                 "decision_stage": "healthy",
                 "fast_gate": {"eligible": False, "candidate": "", "reason": "", "badges": []},
                 "sleep_test": _compute_sleep_test(latest_run),
@@ -556,10 +556,10 @@ def _collect_dashboard_payload(
     default_effort = str(cfg.get("default_effort") or "").strip()
     config_summary = {
         "default_cli": default_cli_display,
-        "default_model": default_model or "미지정 (CLI 기본)",
-        "default_effort": default_effort or "기본",
+        "default_model": default_model or "CLI default",
+        "default_effort": default_effort or "default",
         "judge_cli": str(judge_cfg.get("cli") or "").strip() or resolved_cli,
-        "judge_model": str(judge_cfg.get("model") or "").strip() or default_model or "생성 모델과 동일",
+        "judge_model": str(judge_cfg.get("model") or "").strip() or default_model or "same as generator",
         "judge_effort": str(judge_cfg.get("effort") or "").strip() or "low",
         "default_jobs": int(cfg.get("default_jobs") or DEFAULT_JOBS),
         "stale_days": int(cfg.get("stale_days") or 14),
@@ -599,8 +599,8 @@ def cmd_view(args: argparse.Namespace) -> int:
     payload, _previews = _collect_dashboard_payload(initial_asset=initial_asset, base_dir=out_path.parent)
     if not payload["reports"] and not payload["assets"]:
         print(
-            f"{workspace.HOME_DIR}에 Arena 결과도 등록된 자산도 없다. "
-            f"먼저 '{WALKER_CMD} init <name>' 또는 '{WALKER_CMD} arena <name>'을 실행한다.",
+            f"No Arena reports or registered assets in {workspace.HOME_DIR}. "
+            f"Run '{WALKER_CMD} discover --register' or '{WALKER_CMD} init <name>' first.",
             file=sys.stderr,
         )
         return 1
@@ -612,17 +612,17 @@ def cmd_view(args: argparse.Namespace) -> int:
     )
     target_path = asset_paths.get(initial_asset, briefing_path) if initial_asset else briefing_path
     if initial_asset and initial_asset not in asset_paths:
-        print(f"경고: 자산 '{initial_asset}'을 찾을 수 없어 전체 브리핑을 표시한다.", file=sys.stderr)
+        print(f"Warning: asset '{initial_asset}' not found; showing full briefing.", file=sys.stderr)
 
     print(
-        f"운영 브리핑을 생성했다: {briefing_path} (자산 {len(payload['assets'])}개, 리포트 {len(payload['reports'])}개)"
+        f"Generated briefing: {briefing_path} ({len(payload['assets'])} assets, {len(payload['reports'])} reports)"
     )
     if initial_asset and initial_asset in asset_paths:
-        print(f"자산 상세 리포트: {target_path}")
+        print(f"Asset report: {target_path}")
     if getattr(args, "print_md", False):
         print("")
         print(target_path.read_text(encoding="utf-8"))
     elif args.open:
         webbrowser.open(target_path.as_uri())
-        print("기본 앱으로 열었다.")
+        print("Opened in default app.")
     return 0

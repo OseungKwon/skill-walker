@@ -11,7 +11,13 @@ import shutil
 import sys
 import workspace
 from pathlib import Path
-from portfolio import DEFAULT_DISCOVER_DIRS, analyze_portfolio
+from portfolio import (
+    DEFAULT_DISCOVER_DIRS,
+    DEFAULT_USAGE_DAYS,
+    PROJECT_DISCOVER_DIRS,
+    analyze_portfolio,
+    scan_skill_usage,
+)
 from traces import TraceError, extract_case_heuristic, load_trace_text, parse_trace_extractor_json
 from typing import Any
 from workspace import (
@@ -43,7 +49,7 @@ def _next_case_id(split: str, cases: list[dict[str, str]]) -> str:
 def cmd_list(_args: argparse.Namespace) -> int:
     assets = iter_assets()
     if not assets:
-        print(f"등록된 자산이 없다 ({workspace.ASSETS_DIR}).")
+        print(f"No registered assets ({workspace.ASSETS_DIR}).")
         return 0
 
     rows: list[list[str]] = []
@@ -60,7 +66,7 @@ def cmd_list(_args: argparse.Namespace) -> int:
                 str(meta.get("source_path", "-")),
             ]
         )
-    _print_table(["이름", "종류", "dev", "holdout", "원본 경로"], rows)
+    _print_table(["Name", "Kind", "dev", "holdout", "Source"], rows)
     return 0
 
 
@@ -74,7 +80,7 @@ def _holdout_health(asset_dir: Path, stale_days: int = 30) -> dict[str, Any]:
             "mtime_date": "",
             "age_days": None,
             "status": "missing",
-            "summary": "없음 [미등록]",
+            "summary": "none [missing]",
         }
     mtime_date_obj = dt.date.fromtimestamp(holdout_path.stat().st_mtime)
     mtime_date = mtime_date_obj.isoformat()
@@ -85,17 +91,17 @@ def _holdout_health(asset_dir: Path, stale_days: int = 30) -> dict[str, Any]:
             count += 1
     if count == 0:
         status = "empty"
-        summary = "0건 [공백]"
+        summary = "0 cases [empty]"
     elif count < 3:
         status = "thin"
-        age_part = f"{age_days}d [정체]" if age_days > stale_days else f"{age_days}d"
-        summary = f"{count}건 [부족] ({age_part})"
+        age_part = f"{age_days}d [stale]" if age_days > stale_days else f"{age_days}d"
+        summary = f"{count} cases [thin] ({age_part})"
     elif age_days > stale_days:
         status = "stale"
-        summary = f"{count}건 ({age_days}d [정체])"
+        summary = f"{count} cases ({age_days}d [stale])"
     else:
         status = "ok"
-        summary = f"{count}건 ({age_days}d)"
+        summary = f"{count} cases ({age_days}d)"
     return {
         "exists": True,
         "count": count,
@@ -123,22 +129,22 @@ def cmd_status(_args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
     holdout_stale_days = int(cfg.get("holdout_stale_days", 30) or 30)
 
-    print("skill-walker 상태 — don't sleep. use skill-walker.")
-    print(f"  엔진 레포      : {ROOT_DIR}")
-    print(f"  개인 데이터 홈 : {workspace.HOME_DIR}")
+    print("skill-walker status — don't sleep. use skill-walker.")
+    print(f"  Engine repo    : {ROOT_DIR}")
+    print(f"  Data home      : {workspace.HOME_DIR}")
     raw_cli = str(cfg.get("default_cli") or "auto").strip().lower()
     resolved_cli = workspace.resolve_default_cli(cfg)
-    cli_label = f"auto → {resolved_cli}" if raw_cli in ("", "auto") else resolved_cli
-    print(f"  기본 CLI       : {cli_label}")
-    print(f"  자산           : {len(assets)}개")
+    cli_label = f"auto -> {resolved_cli}" if raw_cli in ("", "auto") else resolved_cli
+    print(f"  Default CLI    : {cli_label}")
+    print(f"  Assets         : {len(assets)}")
     for asset_dir in assets:
         meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
         hh = _holdout_health(asset_dir, holdout_stale_days)
         print(f"    - {asset_dir.name} ({meta.get('kind', 'unknown')}) — holdout: {hh['summary']}")
-    print(f"  패턴 카드      : {len(patterns)}개")
+    print(f"  Pattern cards  : {len(patterns)}")
     for pat in patterns:
         print(f"    - {pat.name}")
-    print(f"  리포트         : {len(reports)}개 (최근 5개)")
+    print(f"  Reports        : {len(reports)} (latest 5)")
     for rep in reports[-5:]:
         print(f"    - {rep.name}")
     return 0
@@ -148,17 +154,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     name = args.name.strip()
     if not re.match(r"^[a-z0-9][a-z0-9_-]*$", name):
         print(
-            f"오류: 자산 이름 '{name}'이 올바르지 않다. 소문자·숫자·'-'·'_'만 쓸 수 있다.",
+            f"Error: invalid asset name '{name}'. Use lowercase letters, digits, '-', or '_'.",
             file=sys.stderr,
         )
         return 1
 
     target = workspace.ASSETS_DIR / name
     if target.exists():
-        print(f"오류: 자산 '{name}'이 이미 있다 ({target})", file=sys.stderr)
+        print(f"Error: asset '{name}' already exists ({target})", file=sys.stderr)
         return 1
     if not workspace.TEMPLATE_DIR.exists():
-        print(f"오류: 템플릿 디렉터리가 없다 ({workspace.TEMPLATE_DIR})", file=sys.stderr)
+        print(f"Error: template directory not found ({workspace.TEMPLATE_DIR})", file=sys.stderr)
         return 1
 
     shutil.copytree(workspace.TEMPLATE_DIR, target)
@@ -180,23 +186,37 @@ def cmd_init(args: argparse.Namespace) -> int:
             f"# {name}\n\n{description}\n", encoding="utf-8"
         )
 
-    print(f"자산 '{name}'({args.kind})을 등록했다: {target}")
+    print(f"Registered asset '{name}' ({args.kind}): {target}")
     return 0
 
 
-def _discover_dirs_from_config(cfg: dict[str, Any], cli_paths: list[str] | None = None) -> list[str]:
+def _discover_dirs_from_config(
+    cfg: dict[str, Any],
+    cli_paths: list[str] | None = None,
+    *,
+    include_project: bool = False,
+) -> list[str]:
     if cli_paths:
-        return [p for p in cli_paths if str(p).strip()]
-    disc_cfg = cfg.get("discover")
-    if isinstance(disc_cfg, dict) and isinstance(disc_cfg.get("paths"), list):
-        paths = [str(p).strip() for p in disc_cfg["paths"] if str(p).strip()]
-        if paths:
-            return paths
-    if isinstance(cfg.get("discover_paths"), list):
-        paths = [str(p).strip() for p in cfg["discover_paths"] if str(p).strip()]
-        if paths:
-            return paths
-    return list(DEFAULT_DISCOVER_DIRS)
+        base = [p for p in cli_paths if str(p).strip()]
+    else:
+        disc_cfg = cfg.get("discover")
+        if isinstance(disc_cfg, dict) and isinstance(disc_cfg.get("paths"), list):
+            paths = [str(p).strip() for p in disc_cfg["paths"] if str(p).strip()]
+            base = paths if paths else list(DEFAULT_DISCOVER_DIRS)
+        elif isinstance(cfg.get("discover_paths"), list):
+            paths = [str(p).strip() for p in cfg["discover_paths"] if str(p).strip()]
+            base = paths if paths else list(DEFAULT_DISCOVER_DIRS)
+        else:
+            base = list(DEFAULT_DISCOVER_DIRS)
+    if include_project:
+        cwd = Path.cwd()
+        for rel in PROJECT_DISCOVER_DIRS:
+            candidate = cwd / rel
+            if candidate.is_dir():
+                cand_str = str(candidate)
+                if cand_str not in base:
+                    base.append(cand_str)
+    return base
 
 
 def _registered_asset_metas() -> list[dict[str, Any]]:
@@ -219,7 +239,7 @@ def _register_discovered_skills(unregistered: list[dict[str, Any]], *, dry_run: 
     if not unregistered:
         return registered_names
     if not workspace.TEMPLATE_DIR.exists():
-        print(f"오류: 템플릿 디렉터리가 없다 ({workspace.TEMPLATE_DIR})", file=sys.stderr)
+        print(f"Error: template directory not found ({workspace.TEMPLATE_DIR})", file=sys.stderr)
         return registered_names
 
     for item in unregistered:
@@ -256,22 +276,22 @@ def _print_portfolio_summary(portfolio: dict[str, Any]) -> None:
     summary = portfolio.get("summary") or {}
     scanned = portfolio.get("scanned_dirs") or []
     print(
-        f"포트폴리오 진단: 전체 {summary.get('active_skills', 0)}개 활성 스킬 "
-        f"(등록 {summary.get('registered_count', 0)}, 미등록 {summary.get('unregistered_count', 0)}, "
-        f"원본 누락 {summary.get('missing_source_count', 0)})"
+        f"Portfolio diagnostics: {summary.get('active_skills', 0)} active skills "
+        f"(registered {summary.get('registered_count', 0)}, unregistered {summary.get('unregistered_count', 0)}, "
+        f"missing source {summary.get('missing_source_count', 0)})"
     )
     if scanned:
-        print(f"스캔 경로: {', '.join(scanned)}")
+        print(f"Scanned paths: {', '.join(scanned)}")
     print(
-        f"매 턴 상주 설명 합계: ~{summary.get('total_desc_tokens', 0):,}토큰 · "
-        f"호출 시 로드 본문 합계: ~{summary.get('total_body_tokens', 0):,}토큰"
+        f"Always-on descriptions: ~{summary.get('total_desc_tokens', 0):,} tok · "
+        f"On-demand bodies: ~{summary.get('total_body_tokens', 0):,} tok"
     )
 
     unreg = portfolio.get("unregistered") or []
     if unreg:
-        print("\n[미등록 로컬 스킬]")
+        print("\n[Unregistered local skills]")
         _print_table(
-            ["스킬", "줄수", "추정토큰", "경로"],
+            ["Skill", "Lines", "Est. tokens", "Path"],
             [
                 [s["name"], str(s["lines"]), f"~{s['body_tokens']:,}", s["source_path"]]
                 for s in unreg
@@ -280,21 +300,21 @@ def _print_portfolio_summary(portfolio: dict[str, Any]) -> None:
 
     missing = portfolio.get("missing_sources") or []
     if missing:
-        print("\n[원본 파일 누락 (은퇴/정리 후보)]")
+        print("\n[Missing source files (pruning candidates)]")
         _print_table(
-            ["자산", "기존 경로"],
+            ["Asset", "Recorded path"],
             [[m["name"], m["source_path"] or "-"] for m in missing],
         )
 
     dups = portfolio.get("duplicate_copies") or []
     if dups:
-        print("\n[동일 스킬 중복 복사본 (경로 간 드리프트)]")
+        print("\n[Duplicate skill copies (cross-path drift)]")
         _print_table(
-            ["스킬", "내용 일치", "기준 경로", "중복 경로"],
+            ["Skill", "Status", "Primary path", "Duplicate path"],
             [
                 [
                     d["name"],
-                    "불일치(드리프트)" if d["content_differs"] else "동일(심볼릭링크 권장)",
+                    "diverged (drift)" if d["content_differs"] else "identical (symlink recommended)",
                     d["primary_path"],
                     d["duplicate_path"],
                 ]
@@ -304,14 +324,14 @@ def _print_portfolio_summary(portfolio: dict[str, Any]) -> None:
 
     collisions = portfolio.get("collisions") or []
     if collisions:
-        print("\n[스킬 간 트리거 충돌·중복 의심]")
+        print("\n[Potential trigger collisions]")
         _print_table(
-            ["스킬 A", "스킬 B", "위험도", "유사도", "겹치는 핵심어"],
+            ["Skill A", "Skill B", "Severity", "Score", "Shared terms"],
             [
                 [
                     c["skill_a"],
                     c["skill_b"],
-                    "높음" if c["severity"] == "high" else "보통",
+                    "high" if c["severity"] == "high" else "medium",
                     f"{c['score']:.2f}",
                     ", ".join(c["shared_terms"][:6]),
                 ]
@@ -321,50 +341,208 @@ def _print_portfolio_summary(portfolio: dict[str, Any]) -> None:
 
     bloated = portfolio.get("bloated") or []
     if bloated:
-        print("\n[비대화 / 다이어트 후보]")
+        print("\n[Long / bloated skills]")
         _print_table(
-            ["스킬", "상태", "사유"],
+            ["Skill", "Status", "Reasons"],
             [
                 [
                     b["name"],
-                    "등록" if b["status"] == "registered" else "미등록",
+                    "registered" if b["status"] == "registered" else "unregistered",
                     ", ".join(b["reasons"]),
                 ]
                 for b in bloated
             ],
         )
 
+    usage = portfolio.get("usage") or {}
+    if usage.get("total_sessions", 0) > 0:
+        days = int(usage.get("days") or DEFAULT_USAGE_DAYS)
+        unused = list(usage.get("unused_skills") or [])
+        sources = list(usage.get("sources") or [])
+        ok_parts = [f"{s['name']} {s['sessions']}" for s in sources if s.get("status") == "ok" and s.get("sessions", 0) > 0]
+        denied = [str(s["name"]) for s in sources if s.get("status") in ("permission_denied", "unreadable")]
+        note = " · ".join(ok_parts) + " sessions"
+        if denied:
+            note += f" ({', '.join(denied)} skipped: access restricted)"
+        print(f"\n[Local usage (last {days}d)] {note}")
+        if unused:
+            preview = ", ".join(unused[:8])
+            extra = f" (+{len(unused) - 8} more)" if len(unused) > 8 else ""
+            print(f"  Unused candidates ({len(unused)}): {preview}{extra}")
+        else:
+            print(f"  All active skills were used at least once in the last {days} days.")
+
+
+def _evaluate_discover_ci(
+    portfolio: dict[str, Any],
+    *,
+    fail_on_bloat: bool = False,
+    max_desc_tokens: int = 0,
+) -> list[str]:
+    """Return blocking CI violation messages (0 LLM calls, deterministic)."""
+    violations: list[str] = []
+    high_collisions = [c for c in (portfolio.get("collisions") or []) if c.get("severity") == "high"]
+    if high_collisions:
+        pairs = ", ".join(f"{c['skill_a']} <-> {c['skill_b']} ({c['score']:.2f})" for c in high_collisions[:5])
+        violations.append(f"High-severity trigger collisions ({len(high_collisions)}): {pairs}")
+    diverged_dups = [d for d in (portfolio.get("duplicate_copies") or []) if d.get("content_differs")]
+    if diverged_dups:
+        names = ", ".join(str(d["name"]) for d in diverged_dups[:5])
+        violations.append(f"Diverged duplicate copies ({len(diverged_dups)}): {names}")
+    missing = list(portfolio.get("missing_sources") or [])
+    if missing:
+        names = ", ".join(str(m["name"]) for m in missing[:5])
+        violations.append(f"Missing source files ({len(missing)}): {names}")
+    if fail_on_bloat:
+        bloated = list(portfolio.get("bloated") or [])
+        if bloated:
+            names = ", ".join(str(b["name"]) for b in bloated[:5])
+            violations.append(f"Bloated skills ({len(bloated)}): {names}")
+    if max_desc_tokens > 0:
+        total_desc = int((portfolio.get("summary") or {}).get("total_desc_tokens") or 0)
+        if total_desc > max_desc_tokens:
+            violations.append(f"Always-on description tokens exceeded: ~{total_desc:,} > limit {max_desc_tokens:,}")
+    return violations
+
 
 def cmd_discover(args: argparse.Namespace) -> int:
-    cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    search_dirs = _discover_dirs_from_config(cfg, getattr(args, "paths", None))
+    cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH) if workspace.CONFIG_PATH.is_file() else {}
+    include_project = bool(getattr(args, "include_project", False))
+    search_dirs = _discover_dirs_from_config(cfg, getattr(args, "paths", None), include_project=include_project)
     portfolio = analyze_portfolio(search_dirs, _registered_asset_metas())
+
+    try:
+        usage_days = max(1, int(cfg.get("usage_days") or DEFAULT_USAGE_DAYS))
+    except (TypeError, ValueError):
+        usage_days = DEFAULT_USAGE_DAYS
+    active_names = [
+        str(s["name"]) for s in (portfolio.get("skills") or [])
+        if s.get("status") in ("registered", "unregistered")
+    ]
+    if not getattr(args, "ci", False):
+        portfolio["usage"] = scan_skill_usage(active_names, days=usage_days)
+
+    ci_mode = bool(getattr(args, "ci", False))
+    ci_violations: list[str] = []
+    if ci_mode:
+        ci_violations = _evaluate_discover_ci(
+            portfolio,
+            fail_on_bloat=bool(getattr(args, "fail_on_bloat", False)),
+            max_desc_tokens=int(getattr(args, "max_desc_tokens", 0) or 0),
+        )
+        portfolio["ci"] = {"passed": len(ci_violations) == 0, "violations": ci_violations}
 
     if getattr(args, "json_out", False):
         print(json.dumps(portfolio, ensure_ascii=False, indent=2))
-        return 0
+        return 2 if (ci_mode and ci_violations) else 0
 
     _print_portfolio_summary(portfolio)
+
+    if ci_mode:
+        if ci_violations:
+            print("\n[CI FAIL] Portfolio gate violations:")
+            for v in ci_violations:
+                print(f"  - {v}")
+            return 2
+        print("\n[CI PASS] No high-severity collisions, diverged duplicates, or missing sources.")
+        return 0
 
     unreg = portfolio.get("unregistered") or []
     if getattr(args, "register", False):
         added = _register_discovered_skills(unreg, dry_run=bool(getattr(args, "dry_run", False)))
         if not added:
-            print("\n새로 편입할 미등록 스킬이 없다.")
+            print("\nNo new unregistered skills to register.")
         elif getattr(args, "dry_run", False):
-            print(f"\n[dry-run] 자동 편입 예정 ({len(added)}개): {', '.join(added)}")
+            print(f"\n[dry-run] Would register ({len(added)}): {', '.join(added)}")
         else:
-            print(f"\n미등록 스킬 {len(added)}개를 자동 편입했다: {', '.join(added)}")
+            print(f"\nRegistered {len(added)} skills: {', '.join(added)}")
             workspace._auto_refresh_dashboard()
     elif unreg:
-        print(f"\n팁: '{WALKER_CMD} discover --register'로 미등록 스킬 {len(unreg)}개를 한 번에 편입할 수 있다.")
+        if not (workspace.HOME_DIR / "walker.yaml").is_file():
+            print(f"\nTip: run '{WALKER_CMD} setup' then '{WALKER_CMD} discover --register' to track {len(unreg)} unregistered skills.")
+        else:
+            print(f"\nTip: run '{WALKER_CMD} discover --register' to register {len(unreg)} unregistered skills.")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Check Python version, installed CLIs, data home, skill dirs, and log access."""
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    py_ok = sys.version_info >= (3, 10)
+
+    installed_clis: dict[str, str] = {}
+    for binary, cli_name in (("claude", "claude"), ("codex", "codex"), ("agy", "antigravity")):
+        found = shutil.which(binary)
+        if found:
+            installed_clis[cli_name] = found
+
+    cfg_exists = (workspace.HOME_DIR / "walker.yaml").is_file()
+    cfg = parse_simple_mapping_yaml(workspace.HOME_DIR / "walker.yaml") if cfg_exists else {}
+    raw_cli = str(cfg.get("default_cli") or "auto").strip().lower()
+    host_cli = workspace.detect_host_cli()
+    resolved_cli = workspace.resolve_default_cli(cfg)
+
+    search_dirs = _discover_dirs_from_config(cfg, include_project=True)
+    existing_dirs = [str(Path(d).expanduser()) for d in search_dirs if Path(d).expanduser().is_dir()]
+    usage = scan_skill_usage(days=DEFAULT_USAGE_DAYS)
+
+    report = {
+        "python": {"version": py_ver, "ok": py_ok},
+        "clis": {
+            "installed": installed_clis,
+            "host_detected": host_cli or None,
+            "configured_default": raw_cli,
+            "resolved": resolved_cli,
+            "ok": len(installed_clis) > 0,
+        },
+        "home": {
+            "path": str(workspace.HOME_DIR),
+            "config_exists": cfg_exists,
+            "assets_count": len(iter_assets()),
+        },
+        "discover_dirs": {"existing": existing_dirs, "total_checked": len(search_dirs)},
+        "usage_logs": usage["sources"],
+        "healthy": py_ok and len(installed_clis) > 0,
+    }
+
+    if getattr(args, "json_out", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["healthy"] else 1
+
+    print("skill-walker doctor — environment check\n")
+    print(f"  [{'OK' if py_ok else 'FAIL'}] Python        : {py_ver} (3.10+ required)")
+    cli_list = ", ".join(installed_clis.keys()) if installed_clis else "none"
+    cli_status = "OK" if installed_clis else "WARN"
+    host_note = f" (host: {host_cli})" if host_cli else ""
+    print(f"  [{cli_status}] Agent CLIs    : installed [{cli_list}] · default `{raw_cli}` -> `{resolved_cli}`{host_note}")
+    home_status = "OK" if cfg_exists else "INFO"
+    home_note = f"{report['home']['assets_count']} assets" if cfg_exists else f"not initialized (run '{WALKER_CMD} setup')"
+    print(f"  [{home_status}] Data home     : {workspace.HOME_DIR} ({home_note})")
+    dir_status = "OK" if existing_dirs else "INFO"
+    print(f"  [{dir_status}] Skill folders : {len(existing_dirs)} found" + (f" ({', '.join(existing_dirs[:4])})" if existing_dirs else ""))
+    log_bits = []
+    for row in usage["sources"]:
+        st = row["status"]
+        if st == "ok":
+            log_bits.append(f"{row['name']} {row['sessions']} sessions")
+        elif st == "permission_denied":
+            log_bits.append(f"{row['name']} restricted")
+        else:
+            log_bits.append(f"{row['name']} missing")
+    print(f"  [INFO] Session logs  : {' · '.join(log_bits)}")
+
+    if not installed_clis:
+        print("\nNote: install claude, codex, or agy CLI to run evals and evolution.")
+        print("      (Portfolio diagnostics via `discover` work without any agent CLI.)")
+        return 1
+    print("\nReady to run.")
     return 0
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
     asset_dir = workspace.ASSETS_DIR / args.name
     if not asset_dir.is_dir():
-        print(f"오류: 자산 '{args.name}'을 찾을 수 없다 ({workspace.ASSETS_DIR})", file=sys.stderr)
+        print(f"Error: asset '{args.name}' not found ({workspace.ASSETS_DIR})", file=sys.stderr)
         return 1
 
     inp = (args.input or "").strip()
@@ -377,7 +555,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         try:
             trace_text = load_trace_text(Path(from_trace))
         except TraceError as exc:
-            print(f"오류: {exc}", file=sys.stderr)
+            print(f"Error: {exc}", file=sys.stderr)
             return 1
         cli_name = (getattr(args, "cli", "") or "").strip()
         if cli_name:
@@ -393,7 +571,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
             try:
                 extracted = parse_trace_extractor_json(raw_out)
             except TraceError as exc:
-                print(f"오류: 트레이스 추출 파싱 실패: {exc}", file=sys.stderr)
+                print(f"Error: failed to parse trace extraction: {exc}", file=sys.stderr)
                 return 1
         else:
             extracted = extract_case_heuristic(trace_text)
@@ -403,7 +581,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
         reason = reason or extracted["reason"]
 
     if not inp or not expected:
-        print("오류: --input 과 --expected 를 지정하거나 --from-trace <file> 을 사용하라.", file=sys.stderr)
+        print("Error: provide --input and --expected, or use --from-trace <file>.", file=sys.stderr)
         return 1
 
     eval_path = asset_dir / "evals" / f"{args.split}.yaml"
@@ -423,14 +601,14 @@ def cmd_capture(args: argparse.Namespace) -> int:
         "",
     ]
     if getattr(args, "dry_run", False):
-        print(f"[dry-run] {eval_path} 에 추가될 케이스 미리보기:")
+        print(f"[dry-run] Case preview for {eval_path}:")
         print("\n".join(entry_lines))
         return 0
 
     with eval_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(entry_lines))
 
-    print(f"{case_id} 케이스를 추가했다: {eval_path}")
+    print(f"Added case {case_id}: {eval_path}")
     return 0
 
 
@@ -468,7 +646,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if src_name == "walker.yaml":
             content = re.sub(
                 r"^default_cli:.*$",
-                "default_cli: auto  # auto (현재 실행 환경 자동 감지) | claude | codex | antigravity",
+                "default_cli: auto  # auto (detect host CLI) | claude | codex | antigravity",
                 content,
                 count=1,
                 flags=re.MULTILINE,
@@ -476,17 +654,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
         dst.write_text(content, encoding="utf-8")
         created.append(str(dst))
 
-    print(f"skill-walker 초기화 완료: {target_home}")
-    print(f"  기본 CLI   : auto (현재 환경 감지: {detected_cli})")
-    print(f"  생성       : {len(created)}개")
+    print(f"Initialized skill-walker home: {target_home}")
+    print(f"  Default CLI : auto (detected: {detected_cli})")
+    print(f"  Created     : {len(created)} files")
     for path in created:
         print(f"    + {path}")
     if skipped:
-        print(f"  건너뜀     : 기존 파일 {len(skipped)}개 (덮어쓰려면 --force)")
+        print(f"  Skipped     : {len(skipped)} existing files (use --force to overwrite)")
         for path in skipped:
             print(f"    - {path}")
-    print("\n다음 단계:")
-    print(f"  1. {WALKER_CMD} init <name> --kind skill --source ~/.agents/skills/<name>/SKILL.md")
-    print(f"  2. {WALKER_CMD} radar --cli {detected_cli}")
-    print(f"  3. {WALKER_CMD} walk --cli {detected_cli}")
+    print("\nNext steps:")
+    print(f"  1. {WALKER_CMD} discover --register")
+    print(f"  2. {WALKER_CMD} view --print")
+    print(f"  3. {WALKER_CMD} walk --dry-run")
     return 0

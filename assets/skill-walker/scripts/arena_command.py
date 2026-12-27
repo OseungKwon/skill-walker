@@ -27,7 +27,7 @@ from workspace import (
 def _split_markdown_sections(text: str) -> list[tuple[str, str]]:
     """Split markdown text into ordered (heading, body) tuples using H1-H3 headings."""
     sections: list[tuple[str, list[str]]] = []
-    current_heading = "(머리말)"
+    current_heading = "(intro)"
     current_lines: list[str] = []
     in_fence = False
 
@@ -40,15 +40,15 @@ def _split_markdown_sections(text: str) -> list[tuple[str, str]]:
             m = re.match(r"^#{1,3}\s+(.+?)\s*$", line)
             if m:
                 body = "\n".join(current_lines).strip()
-                if body or current_heading != "(머리말)":
+                if body or current_heading != "(intro)":
                     sections.append((current_heading, current_lines))
                 current_heading = m.group(1).strip()
                 current_lines = [line]
                 continue
         current_lines.append(line)
 
-    if current_lines or current_heading != "(머리말)":
-        if "\n".join(current_lines).strip() or current_heading != "(머리말)":
+    if current_lines or current_heading != "(intro)":
+        if "\n".join(current_lines).strip() or current_heading != "(intro)":
             sections.append((current_heading, current_lines))
 
     return [(h, "\n".join(lines).strip()) for h, lines in sections]

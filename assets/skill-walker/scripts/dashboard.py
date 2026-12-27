@@ -10,33 +10,33 @@ from typing import Any
 
 
 _STATUS_LABEL: dict[str, tuple[str, int, str]] = {
-    "promote":          ("진행 중 (승격 승인 대기)", 0, "action_ready"),
-    "verify":           ("진행 중 (검증 필요)", 1, "needs_attention"),
-    "failed":           ("진행 중 (후보 실패)", 2, "needs_attention"),
-    "rework":           ("진행 중 (필수 규칙 실패)", 3, "needs_attention"),
-    "sleep":            ("진행 중 (압축·은퇴 검토)", 4, "needs_attention"),
-    "critic":           ("진행 중 (설계 진단 확인)", 5, "needs_attention"),
-    "contract":         ("진행 중 (규칙 승인 대기)", 6, "needs_attention"),
-    "contract_missing": ("진행 중 (규칙 미등록)", 7, "needs_attention"),
-    "budget":           ("진행 중 (예산 실측 필요)", 8, "needs_attention"),
-    "stale":            ("진행 중 (재평가 필요)", 9, "needs_eval"),
-    "legacy":           ("진행 중 (재평가 필요)", 10, "needs_eval"),
-    "blind_spot":       ("진행 전", 11, "needs_eval"),
-    "healthy":          ("완료", 12, "healthy"),
-    "archived":         ("완료 (과거 기록)", 13, "healthy"),
+    "promote":          ("Ready to promote", 0, "action_ready"),
+    "verify":           ("Needs verification", 1, "needs_attention"),
+    "failed":           ("Candidate failed", 2, "needs_attention"),
+    "rework":           ("Contract failed", 3, "needs_attention"),
+    "sleep":            ("Near baseline (trim/retire)", 4, "needs_attention"),
+    "critic":           ("Review design critique", 5, "needs_attention"),
+    "contract":         ("Contract approval pending", 6, "needs_attention"),
+    "contract_missing": ("Contract missing", 7, "needs_attention"),
+    "budget":           ("Budget unverified", 8, "needs_attention"),
+    "stale":            ("Needs re-evaluation", 9, "needs_eval"),
+    "legacy":           ("Needs re-evaluation", 10, "needs_eval"),
+    "blind_spot":       ("Not evaluated", 11, "needs_eval"),
+    "healthy":          ("Healthy", 12, "healthy"),
+    "archived":         ("Archived", 13, "healthy"),
 }
 
 _VERSION_LABELS: dict[str, str] = {
-    "bare": "스킬 없음",
-    "champion": "현재 버전",
-    "challenger_a": "점진 개선안",
-    "challenger_b": "재설계안",
+    "bare": "No skill (Bare)",
+    "champion": "Current (Champion)",
+    "challenger_a": "Track A (Incremental)",
+    "challenger_b": "Track B (Redesign)",
 }
 
-_GATE_KO: dict[str, str] = {
-    "PASS": "통과",
-    "FAIL": "실패",
-    "UNVERIFIED": "미검증",
+_GATE_LABEL: dict[str, str] = {
+    "PASS": "PASS",
+    "FAIL": "FAIL",
+    "UNVERIFIED": "UNVERIFIED",
 }
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
@@ -48,20 +48,20 @@ def _vlabel(cid: str) -> str:
 
 def _vshort(cid: str) -> str:
     return {
-        "challenger_a": "점진 개선안",
-        "challenger_b": "재설계안",
-        "champion": "현재 버전",
-        "bare": "스킬 없음",
+        "challenger_a": "Track A",
+        "challenger_b": "Track B",
+        "champion": "Champion",
+        "bare": "Bare",
     }.get(cid, cid or "-")
 
 
 def _status_info(asset: dict[str, Any], rep: dict[str, Any] | None = None) -> tuple[str, int, str]:
     raw = str(asset.get("triage_status", "healthy"))
     if rep is None and raw in ("contract_missing", "contract", "blind_spot"):
-        sub = "규칙 승인 대기" if raw == "contract" else ""
-        label = f"진행 전 ({sub})" if sub else "진행 전"
+        sub = "contract pending" if raw == "contract" else ""
+        label = f"Not evaluated ({sub})" if sub else "Not evaluated"
         return (label, 11, "needs_eval")
-    return _STATUS_LABEL.get(raw, ("완료", 12, "healthy"))
+    return _STATUS_LABEL.get(raw, ("Healthy", 12, "healthy"))
 
 
 def _stage_for(asset: dict[str, Any]) -> str:
@@ -78,7 +78,7 @@ def _fmt_num(value: Any, digits: int = 1) -> str:
     return f"{num:.{digits}f}"
 
 
-def _fmt_delta(value: Any, unit: str = "점") -> str:
+def _fmt_delta(value: Any, unit: str = "pt") -> str:
     try:
         num = float(value)
     except (TypeError, ValueError):
@@ -89,7 +89,7 @@ def _fmt_delta(value: Any, unit: str = "점") -> str:
 
 def _date_short(value: Any) -> str:
     s = str(value or "").replace("T", " ").strip()
-    return s[:16] if s else "미실행"
+    return s[:16] if s else "never"
 
 
 def _esc_cell(text: Any) -> str:
@@ -101,27 +101,27 @@ def _humanize_reason(msg: Any) -> str:
     if not s:
         return ""
     if re.search(r"\[Errno 2\].*verification/|No such file.*verification", s, re.I):
-        return "독립 검증 기록이 아직 없습니다"
+        return "Independent verification record is missing"
     if re.search(r"stale or has no matching input snapshot", s, re.I):
-        return "후보가 변경되어 검증 기록을 다시 갱신해야 합니다"
+        return "Candidate changed; refresh verification record"
     if re.search(r"Actual behavior / artifacts have not been verified", s, re.I):
-        return "실제 산출물 검증이 아직 완료되지 않았습니다"
+        return "Actual output artifacts have not been verified yet"
     if re.search(r"Contract UNVERIFIED", s, re.I):
-        return "필수 동작 검증 증거가 필요합니다"
+        return "Required behavior verification evidence is needed"
     if re.search(r"Contract FAIL", s, re.I):
-        return "필수 동작 기준을 통과하지 못했습니다"
+        return "Failed required behavior contract"
     if re.search(r"Every Arena case must pass", s, re.I):
-        return "실패한 holdout 평가 케이스가 있습니다"
+        return "One or more holdout eval cases failed"
     if re.search(r"No qualifying quality/compression improvement", s, re.I):
-        return "현재 버전 대비 점수·길이 개선이 부족합니다"
+        return "Insufficient score or compression gain over Champion"
     if re.search(r"budget", s, re.I) and re.search(r"unverified|missing|estimated", s, re.I):
-        return "실측 토큰·시간 예산 검증이 필요합니다"
+        return "Measured token/turn budget verification required"
     if re.search(r"latency", s, re.I):
-        return "응답 시간이 허용 기준을 초과했습니다"
+        return "Latency exceeded allowed threshold"
     if re.search(r"legacy/score-only", s, re.I):
-        return "이전 형식 리포트라 재평가가 필요합니다"
+        return "Legacy report format; re-evaluation required"
     if re.search(r"No evidence", s, re.I):
-        return "확인된 증거 파일이 없습니다"
+        return "No verified evidence files attached"
     return s
 
 
@@ -177,7 +177,7 @@ def _sleep_cell(asset: dict[str, Any]) -> str:
     st = asset.get("sleep_test") or {}
     delta = st.get("delta")
     if delta is None:
-        return "미평가"
+        return "—"
     champ = st.get("champion")
     bare = st.get("bare")
     prefix = "⚠️ " if st.get("status") in ("near_bare", "underperforming") else ""
@@ -192,73 +192,71 @@ def _describe_action_item(
     """Build a crisp, human-first action item (headline, bullet lines) with chat trigger."""
     name = str(asset.get("name", ""))
     st = str(asset.get("triage_status", "healthy"))
-    fg = asset.get("fast_gate") or {}
     insight = _best_challenger_insight(asset, rep)
     sleep = asset.get("sleep_test") or {}
 
     if st == "promote":
-        cand = str(asset.get("review_candidate") or (insight["id"] if insight else "후보"))
-        headline = f"[`{name}`](assets/{name}.md) — {_vshort(cand)} 승격 검토 준비 완료"
+        cand = str(asset.get("review_candidate") or (insight["id"] if insight else "candidate"))
+        headline = f"[`{name}`](assets/{name}.md) — {_vshort(cand)} ready for promotion review"
         bullets = []
         if insight:
-            comp = f"길이 {insight['champ_chars']:,}자 → {insight['chars']:,}자 ({insight['len_pct']:+d}%)" if insight["len_pct"] is not None else ""
+            comp = f"length {insight['champ_chars']:,} -> {insight['chars']:,} chars ({insight['len_pct']:+d}%)" if insight["len_pct"] is not None else ""
             bullets.append(
-                f"**{_vshort(cand)}**이 **{insight['score']:.0f}점** (현재 버전 대비 {_fmt_delta(insight['score_delta'])})"
+                f"**{_vshort(cand)}** scored **{insight['score']:.0f}** ({_fmt_delta(insight['score_delta'])} vs Champion)"
                 + (f", {comp}" if comp else "")
-                + "으로 모든 게이트를 통과했습니다."
+                + " and passed all promotion gates."
             )
-        bullets.append(f'→ **"{idx}번 변경 내역 보고 승격해줘"**')
+        bullets.append(f'-> **"Review diff and promote #{idx}"**')
         return headline, bullets
 
     if st == "verify":
-        cand = str(asset.get("review_candidate") or (insight["id"] if insight else "후보"))
-        headline = f"[`{name}`](assets/{name}.md) — 검증만 마치면 반영 검토 가능"
+        headline = f"[`{name}`](assets/{name}.md) — ready to promote after verification"
         bullets = []
         if insight and insight["len_pct"] is not None and insight["len_pct"] <= -15 and insight["score_delta"] >= 0:
             bullets.append(
-                f"**{insight['label']}**이 현재 버전과 같은 **{insight['score']:.0f}점**을 유지하면서 길이를 **{abs(insight['len_pct'])}% 압축**({insight['champ_chars']:,}자 → {insight['chars']:,}자)했습니다."
+                f"**{insight['label']}** kept **{insight['score']:.0f}** while trimming length by **{abs(insight['len_pct'])}%** ({insight['champ_chars']:,} -> {insight['chars']:,} chars)."
             )
         elif insight:
-            bullets.append(f"**{insight['label']}**이 최종 평가 **{insight['score']:.0f}점** ({insight['passed']}/{insight['total']} 통과)을 기록했습니다.")
-        bullets.append(f'→ **"{idx}번 검증하고 변경 내역 보여줘"**')
+            bullets.append(f"**{insight['label']}** scored **{insight['score']:.0f}** ({insight['passed']}/{insight['total']} passed) on holdout.")
+        bullets.append(f'-> **"Verify #{idx} and show diff"**')
         return headline, bullets
 
     if st in ("contract_missing", "contract"):
         has_eval = rep is not None
-        headline = f"[`{name}`](assets/{name}.md) — 필수 규칙 확정 필요"
+        headline = f"[`{name}`](assets/{name}.md) — behavior contract approval needed"
         bullets = []
         if has_eval and sleep.get("delta") is not None:
-            bullets.append(f"현재 스킬이 없을 때보다 **{_fmt_delta(sleep['delta'])}** 높습니다. 개선 시 절대 깨지면 안 되는 필수 규칙만 확정하면 바로 진행할 수 있습니다.")
+            bullets.append(f"Currently **{_fmt_delta(sleep['delta'])}** over Bare. Approve the required behavior contract to unlock evolution.")
         else:
-            bullets.append("개선 시 절대 깨지면 안 되는 필수 규칙을 먼저 확정해야 합니다.")
-        bullets.append(f'→ **"{idx}번 필수 규칙 초안 보여줘"**')
+            bullets.append("Approve the required behavior contract before running evolution.")
+        bullets.append(f'-> **"Show contract draft for #{idx}"**')
         return headline, bullets
 
     if st in ("failed", "rework"):
-        headline = f"[`{name}`](assets/{name}.md) — 후보 평가 실패, 원인 확인 후 재개선 필요"
+        headline = f"[`{name}`](assets/{name}.md) — candidate failed holdout, needs rework"
         bullets = []
         if insight:
             bullets.append(
-                f"**{insight['label']}**이 최종 평가 {insight['passed']}/{insight['total']} 통과에 그쳤습니다."
-                + (f" (현재 버전은 스킬 없을 때보다 **{_fmt_delta(sleep['delta'])}**)" if sleep.get("delta") is not None else "")
+                f"**{insight['label']}** passed {insight['passed']}/{insight['total']} holdout cases."
+                + (f" (Champion is **{_fmt_delta(sleep['delta'])}** vs Bare)" if sleep.get("delta") is not None else "")
             )
         else:
-            bullets.append(str(asset.get("triage_reason") or "최근 평가에서 실패가 발생했습니다."))
-        bullets.append(f'→ **"{idx}번 실패 원인 보고 다시 개선해줘"**')
+            bullets.append(str(asset.get("triage_reason") or "Recent evaluation failed."))
+        bullets.append(f'-> **"Inspect failures and re-evolve #{idx}"**')
         return headline, bullets
 
     if st == "sleep":
-        headline = f"[`{name}`](assets/{name}.md) — 스킬 없이 실행한 결과와 차이 거의 없음 (압축·은퇴 검토)"
+        headline = f"[`{name}`](assets/{name}.md) — near no-skill baseline (trim/retire candidate)"
         bullets = [
-            f"스킬 없이 순정 모델만 쓴 결과와 큰 차이가 없습니다 ({_sleep_cell(asset)}). 과잉 지시문을 줄이거나 은퇴할 시점입니다.",
-            f'→ **"{idx}번 설계 진단해서 압축할지 은퇴할지 판단해줘"**',
+            f"Little to no gain over the bare model ({_sleep_cell(asset)}). Consider trimming instructions or retiring the skill.",
+            f'-> **"Run design critique on #{idx} to decide trim vs retire"**',
         ]
         return headline, bullets
 
     headline = f"[`{name}`](assets/{name}.md) — {_status_info(asset)[0]}"
     bullets = [
-        str(asset.get("triage_reason") or "최신 평가가 필요합니다."),
-        f'→ **"{idx}번 평가 돌려줘"**',
+        str(asset.get("triage_reason") or "Fresh evaluation needed."),
+        f'-> **"Run arena on #{idx}"**',
     ]
     return headline, bullets
 
@@ -269,13 +267,13 @@ def _short_memo(asset: dict[str, Any], rep: dict[str, Any] | None) -> str:
     st = str(asset.get("triage_status", ""))
     if insight and insight["passed"] == insight["total"] and insight["total"] > 0:
         if insight["len_pct"] is not None and insight["len_pct"] <= -15 and insight["score_delta"] >= 0:
-            return f"{insight['label']} {insight['len_pct']}% 압축 (동점)"
+            return f"{insight['label']} {insight['len_pct']}% shorter (tie)"
         if fg.get("eligible"):
-            return f"{insight['label']} fast 통과"
+            return f"{insight['label']} fast pass"
     if insight and insight["passed"] < insight["total"]:
-        return f"{insight['label']} {insight['passed']}/{insight['total']} 통과"
+        return f"{insight['label']} {insight['passed']}/{insight['total']} passed"
     if st in ("contract_missing", "contract") and rep is None:
-        return "초기 설정 필요"
+        return "Needs initial setup"
     return _status_info(asset)[0]
 
 
@@ -293,15 +291,15 @@ def _latest_automation_line(
     latest = next((r for r in combined if r.get("status") in ("succeeded", "failed")), combined[0] if combined else None)
     parts: list[str] = []
     if latest:
-        st_ko = {"succeeded": "성공", "failed": "실패", "running": "진행 중"}.get(str(latest.get("status")), "-")
+        st_lbl = {"succeeded": "succeeded", "failed": "failed", "running": "running"}.get(str(latest.get("status")), "-")
         if latest["kind"] == "auto":
-            parts.append(f"`{latest.get('asset', '-')}` 자동 진화 {st_ko} ({_date_short(latest.get('started_at'))})")
+            parts.append(f"`{latest.get('asset', '-')}` auto {st_lbl} ({_date_short(latest.get('started_at'))})")
         else:
-            parts.append(f"전체 순회 {st_ko} ({_date_short(latest.get('started_at'))})")
+            parts.append(f"portfolio walk {st_lbl} ({_date_short(latest.get('started_at'))})")
     else:
-        parts.append("실행 기록 없음")
+        parts.append("no runs yet")
     if radar.get("last_pattern_file"):
-        parts.append(f"최신 동향 `{radar['last_pattern_file']}`")
+        parts.append(f"latest radar `{radar['last_pattern_file']}`")
     return " · ".join(parts)
 
 
@@ -312,9 +310,9 @@ def _usage_source_note(usage: dict[str, Any]) -> str:
     denied = [str(s["name"]) for s in sources if s.get("status") in ("permission_denied", "unreadable")]
     parts: list[str] = []
     if ok_parts:
-        parts.append(" · ".join(ok_parts) + "세션 기준")
+        parts.append(" · ".join(ok_parts) + " sessions")
     if denied:
-        parts.append(", ".join(denied) + " 접근 제한으로 제외")
+        parts.append(", ".join(denied) + " skipped (restricted)")
     return " / ".join(parts)
 
 
@@ -417,103 +415,103 @@ def build_briefing_markdown(
         for a in assets
         if isinstance(a.get("sleep_test"), dict) and a["sleep_test"].get("delta") is not None
     ]
-    avg_delta_str = f"**{_fmt_delta(sum(deltas) / len(deltas))}**" if deltas else "미평가"
-    sched_str = f"연결됨 (`{schedule.get('provider')}`)" if schedule.get("connected") else "미연결"
+    avg_delta_str = f"**{_fmt_delta(sum(deltas) / len(deltas))}**" if deltas else "unmeasured"
+    sched_str = f"connected (`{schedule.get('provider')}`)" if schedule.get("connected") else "not configured"
 
     meta_parts = [
-        f"기준: `{now_str}`",
-        f"등록 자산 {len(assets)}개",
-        f"스킬 효과 평균 {avg_delta_str}",
+        f"Updated: `{now_str}`",
+        f"{len(assets)} assets",
+        f"Avg skill lift {avg_delta_str}",
     ]
     if pf_summary.get("unregistered_count"):
-        meta_parts.append(f"미등록 로컬 스킬 **{pf_summary['unregistered_count']}개**")
+        meta_parts.append(f"**{pf_summary['unregistered_count']}** unregistered")
     if pf_summary.get("collision_count"):
-        meta_parts.append(f"트리거 충돌 의심 **{pf_summary['collision_count']}쌍**")
+        meta_parts.append(f"**{pf_summary['collision_count']}** collision pair(s)")
     if pf_summary.get("total_desc_tokens"):
-        meta_parts.append(f"상주 설명 ~{pf_summary['total_desc_tokens']:,}토큰")
-    meta_parts.append(f"자동 스케줄: {sched_str}")
+        meta_parts.append(f"always-on ~{pf_summary['total_desc_tokens']:,} tok")
+    meta_parts.append(f"Schedule: {sched_str}")
 
     lines: list[str] = [
         "# skill-walker brief",
         "",
-        "개인 스킬·하네스를 스킬 없이 실행한 결과와 비교해 노후화를 점검하고, 포트폴리오 전체의 충돌·비대화·은퇴 대상을 찾아 사람 승인으로 정리하는 시스템입니다.",
+        "Benchmarks your local skills against a no-skill baseline, surfaces trigger collisions, bloat, and unused skills, and gates updates behind human diff approval.",
         "",
         f"> {' · '.join(meta_parts)}",
         "",
-        "## 한눈에 보는 절감 효과",
+        "## Savings & Health Summary",
         "",
-        "| 항목 | 현재 | 설명 |",
+        "| Metric | Current | Details |",
         "| :--- | :---: | :--- |",
-        f"| **매 턴 상주 설명** | ~{roi['total_desc_tokens']:,}토큰 | 활성 스킬 설명 합계 |",
+        f"| **Always-on descriptions** | ~{roi['total_desc_tokens']:,} tok/turn | Combined active skill descriptions |",
         (
-            f"| **정리 · 축소 후보** | **{len(roi['retire_candidates'])}개** | "
+            f"| **Trim / retire candidates** | **{len(roi['retire_candidates'])}** | "
             + (
                 "`"
                 + "`, `".join(roi["retire_candidates"][:3])
-                + ("`" if len(roi["retire_candidates"]) <= 3 else "` 외")
-                + f" 정리 시 ~{roi['retire_desc_tokens']:,}토큰/턴 절감"
+                + ("`" if len(roi["retire_candidates"]) <= 3 else "` +more")
+                + f" (~{roi['retire_desc_tokens']:,} tok/turn reclaimable)"
                 if roi["retire_candidates"]
-                else "스킬 없을 때와 비슷한 자산 없음"
+                else "No assets tied with or below no-skill baseline"
             )
             + " |"
         ),
         (
-            f"| **긴 본문 스킬** | **{roi['bloated_count']}개** | "
+            f"| **Long body skills** | **{roi['bloated_count']}** | "
             + (
-                f"호출 시 본문 ~{roi['bloated_body_tokens']:,}토큰 (줄이거나 스크립트로 분리 권장)"
+                f"~{roi['bloated_body_tokens']:,} on-demand tok (trim or extract into scripts)"
                 if roi["bloated_count"]
-                else "길이가 과한 스킬 없음"
+                else "No skills above bloat threshold"
             )
             + " |"
         ),
         (
-            f"| **최근 {usage_days}일 미사용** | "
-            + (f"**{len(usage_unused)}개**" if usage_total_sessions > 0 else "미확인")
+            f"| **Unused (last {usage_days}d)** | "
+            + (f"**{len(usage_unused)}**" if usage_total_sessions > 0 else "unknown")
             + " | "
             + (
                 (
                     "`"
                     + "`, `".join(usage_unused[:4])
-                    + ("`" if len(usage_unused) <= 4 else f"` 외 {len(usage_unused) - 4}개")
+                    + ("`" if len(usage_unused) <= 4 else f"` +{len(usage_unused) - 4} more")
                     + (f" ({usage_note})" if usage_note else "")
                 )
                 if usage_total_sessions > 0 and usage_unused
                 else (
-                    f"최근 {usage_days}일 내 모두 1회 이상 사용" + (f" ({usage_note})" if usage_note else "")
+                    f"All active skills used at least once in last {usage_days}d" + (f" ({usage_note})" if usage_note else "")
                     if usage_total_sessions > 0
-                    else (usage_note or "읽을 수 있는 최근 로컬 로그 없음")
+                    else (usage_note or "No readable recent local logs")
                 )
             )
             + " |"
         ),
         (
-            f"| **충돌 · 중복** | {roi['collision_count']}쌍 · {roi['duplicate_copy_count']}건 | "
+            f"| **Collisions & duplicates** | {roi['collision_count']} pairs · {roi['duplicate_copy_count']} dupes | "
             + (
-                f"위험도 높음 {roi['high_collision_count']}쌍"
+                f"{roi['high_collision_count']} high-severity collision(s)"
                 if roi["high_collision_count"]
-                else "즉시 조치할 고위험 충돌 없음"
+                else "No high-severity collisions"
             )
             + " |"
         ),
         (
-            f"| **누적 반영 결과** | **{roi['promoted_count']}회** | "
+            f"| **Applied promotions** | **{roi['promoted_count']}** | "
             + (
                 (
-                    f"측정 {roi['measured_promotions']}회 기준 {roi['saved_chars']:,}자 감소 (-{roi['saved_pct']:.1f}%)"
+                    f"{roi['saved_chars']:,} chars trimmed (-{roi['saved_pct']:.1f}%) across {roi['measured_promotions']} measured"
                     if roi["saved_chars"] > 0
                     else (
-                        f"측정 {roi['measured_promotions']}회 기준 {abs(roi['saved_chars']):,}자 증가 (+{abs(roi['saved_pct']):.1f}%)"
+                        f"+{abs(roi['saved_chars']):,} chars (+{abs(roi['saved_pct']):.1f}%) across {roi['measured_promotions']} measured"
                         if roi["saved_chars"] < 0
-                        else f"측정 {roi['measured_promotions']}회 기준 길이 변동 없음 (0.0%)"
+                        else f"0 chars net change (0.0%) across {roi['measured_promotions']} measured"
                     )
                 )
                 if roi["measured_promotions"] and roi["saved_pct"] is not None
-                else "아직 길이 비교 가능한 반영 기록 없음"
+                else "No length-compared promotions recorded yet"
             )
             + " |"
         ),
         "",
-        "## 지금 결정할 일",
+        "## Action Items",
         "",
     ]
 
@@ -538,7 +536,7 @@ def build_briefing_markdown(
     pf_dups: list[dict[str, Any]] = list(portfolio.get("duplicate_copies") or [])
 
     if not primary_items and not unmeasured_setup and not pf_unreg and not pf_high_collisions and not pf_missing and not pf_dups:
-        lines.append("- 지금 당장 손볼 자산이 없습니다. 모든 자산이 안정 유지 중입니다.")
+        lines.append("- Nothing needs attention right now. All assets are healthy.")
         lines.append("")
     else:
         idx = 1
@@ -553,41 +551,41 @@ def build_briefing_markdown(
             idx += 1
 
         if pf_high_collisions:
-            pairs = ", ".join(f"`{c['skill_a']}` ↔ `{c['skill_b']}`" for c in pf_high_collisions[:3])
-            lines.append(f"{idx}. **스킬 간 트리거 충돌 의심 ({len(pf_high_collisions)}쌍): {pairs}**")
-            lines.append("   - 두 스킬의 설명(description)이 크게 겹쳐 엉뚱한 스킬이 호출될 위험이 있습니다. 하나로 병합하거나 비트리거 경계를 분리하세요.")
-            lines.append(f'   - → **"{idx}번 충돌 스킬 경계 분리해줘"**')
+            pairs = ", ".join(f"`{c['skill_a']}` <-> `{c['skill_b']}`" for c in pf_high_collisions[:3])
+            lines.append(f"{idx}. **High-severity trigger collisions ({len(pf_high_collisions)}): {pairs}**")
+            lines.append("   - Descriptions overlap heavily and risk misrouting. Merge them or add explicit non-trigger boundaries.")
+            lines.append(f'   - -> **"Separate boundaries for #{idx}"**')
             lines.append("")
             idx += 1
 
         if pf_unreg:
             names_preview = ", ".join(f"`{s['name']}`" for s in pf_unreg[:5])
-            extra = f" 외 {len(pf_unreg) - 5}개" if len(pf_unreg) > 5 else ""
-            lines.append(f"{idx}. **미등록 로컬 스킬 {len(pf_unreg)}개 발견: {names_preview}{extra}**")
-            lines.append("   - 로컬 스킬 폴더에 있지만 아직 자동 추적 대상이 아닙니다. 편입하면 다음 순회부터 노후화·은퇴 점검을 함께 받습니다.")
-            lines.append(f'   - → **"{idx}번 미등록 스킬 전부 편입해줘"** (`walker discover --register`)')
+            extra = f" +{len(pf_unreg) - 5} more" if len(pf_unreg) > 5 else ""
+            lines.append(f"{idx}. **Unregistered local skills ({len(pf_unreg)}): {names_preview}{extra}**")
+            lines.append("   - Found in local skill folders but not tracked yet. Register them to include in periodic walks.")
+            lines.append(f'   - -> **"Register all skills in #{idx}"** (`walker discover --register`)')
             lines.append("")
             idx += 1
 
         if pf_missing:
             missing_names = ", ".join(f"`{m['name']}`" for m in pf_missing[:5])
-            lines.append(f"{idx}. **원본 파일 누락 자산 {len(pf_missing)}개: {missing_names}**")
-            lines.append("   - 등록된 원본 스킬 파일이 경로에서 사라졌습니다. 경로를 갱신하거나 은퇴 정리하세요.")
+            lines.append(f"{idx}. **Missing source files ({len(pf_missing)}): {missing_names}**")
+            lines.append("   - Registered source files no longer exist at their recorded paths. Update paths or retire them.")
             lines.append("")
             idx += 1
 
         if pf_dups:
             dup_names = ", ".join(f"`{d['name']}`" for d in pf_dups[:5])
-            lines.append(f"{idx}. **동일 스킬 중복 복사본 {len(pf_dups)}건: {dup_names}**")
-            lines.append("   - 여러 CLI 스킬 폴더에 같은 이름의 파일이 따로 복제되어 버전이 어긋나고 있습니다. 원본 1곳으로 통합(심볼릭 링크)하세요.")
+            lines.append(f"{idx}. **Duplicate skill copies ({len(pf_dups)}): {dup_names}**")
+            lines.append("   - The same skill is duplicated across CLI folders and drifting out of sync. Consolidate to one canonical copy (symlink).")
             lines.append("")
             idx += 1
 
         if unmeasured_setup:
             links = ", ".join(f"[`{a['name']}`](assets/{a['name']}.md)" for a in unmeasured_setup)
-            lines.append(f"{idx}. **{links} — 필수 규칙 확정 후 첫 평가 필요**")
-            lines.append("   - 아직 평가 전입니다. 개선 시 꼭 지켜야 할 필수 규칙 초안부터 확인하고 진행합니다.")
-            lines.append(f'   - → **"{idx}번 필수 규칙 초안 보여줘"**')
+            lines.append(f"{idx}. **{links} — approve behavior contract before first eval**")
+            lines.append("   - Not evaluated yet. Review and approve the required behavior contract draft to get started.")
+            lines.append(f'   - -> **"Show contract draft for #{idx}"**')
             lines.append("")
 
     # Portfolio Diagnostics Section (cross-skill collisions, bloat, discovery)
@@ -595,20 +593,20 @@ def build_briefing_markdown(
         lines.extend([
             "---",
             "",
-            "## 포트폴리오 진단 (스킬 간 충돌 · 비대화 · 동기화)",
+            "## Portfolio Diagnostics (Collisions · Bloat · Drift)",
             "",
-            f"- 활성 스킬 **{pf_summary.get('active_skills', 0)}개** · 매 턴 상주 설명 합계 **~{pf_summary.get('total_desc_tokens', 0):,}토큰** · 호출 시 로드되는 본문 합계 **~{pf_summary.get('total_body_tokens', 0):,}토큰**",
+            f"- **{pf_summary.get('active_skills', 0)}** active skills · always-on descriptions **~{pf_summary.get('total_desc_tokens', 0):,} tok** · on-demand bodies **~{pf_summary.get('total_body_tokens', 0):,} tok**",
             "",
         ])
         if pf_collisions:
             lines.extend([
-                "### 트리거 충돌 · 중복 의심",
+                "### Trigger Collisions",
                 "",
-                "| 스킬 A | 스킬 B | 위험도 | 유사도 | 겹치는 핵심어 | 권장 조치 |",
+                "| Skill A | Skill B | Severity | Score | Shared Terms | Recommendation |",
                 "| :--- | :--- | :---: | :---: | :--- | :--- |",
             ])
             for c in pf_collisions:
-                sev = "**높음**" if c.get("severity") == "high" else "보통"
+                sev = "**high**" if c.get("severity") == "high" else "medium"
                 shared = ", ".join(c.get("shared_terms") or [])
                 lines.append(
                     f"| `{_esc_cell(c['skill_a'])}` | `{_esc_cell(c['skill_b'])}` | {sev} | {c['score']:.2f} | {_esc_cell(shared)} | {_esc_cell(c['recommendation'])} |"
@@ -617,13 +615,13 @@ def build_briefing_markdown(
 
         if pf_bloated:
             lines.extend([
-                "### 비대화 · 다이어트 후보",
+                "### Long / Bloated Skills",
                 "",
-                "| 스킬 | 상태 | 진단 사유 |",
+                "| Skill | Status | Reasons |",
                 "| :--- | :---: | :--- |",
             ])
             for b in pf_bloated:
-                st = "등록" if b.get("status") == "registered" else "미등록"
+                st = "registered" if b.get("status") == "registered" else "unregistered"
                 lines.append(
                     f"| `{_esc_cell(b['name'])}` | {st} | {_esc_cell(', '.join(b.get('reasons') or []))} |"
                 )
@@ -631,24 +629,24 @@ def build_briefing_markdown(
 
         if pf_dups:
             lines.extend([
-                "### 동일 스킬 중복 복사본 (경로 간 드리프트)",
+                "### Duplicate Copies (Cross-Path Drift)",
                 "",
-                "| 스킬 | 상태 | 기준 경로 | 중복 경로 |",
+                "| Skill | Status | Primary Path | Duplicate Path |",
                 "| :--- | :---: | :--- | :--- |",
             ])
             for d in pf_dups:
-                st = "**내용 불일치**" if d.get("content_differs") else "동일 복사본"
+                st = "**diverged**" if d.get("content_differs") else "identical"
                 lines.append(
                     f"| `{_esc_cell(d['name'])}` | {st} | `{_esc_cell(d['primary_path'])}` | `{_esc_cell(d['duplicate_path'])}` |"
                 )
             lines.append("")
 
         if pf_unreg:
-            unreg_list = ", ".join(f"`{s['name']}` ({s['lines']}줄)" for s in pf_unreg)
-            lines.append(f"- **미등록 로컬 스킬**: {unreg_list}")
+            unreg_list = ", ".join(f"`{s['name']}` ({s['lines']} lines)" for s in pf_unreg)
+            lines.append(f"- **Unregistered local skills**: {unreg_list}")
         if pf_missing:
             miss_list = ", ".join(f"`{m['name']}` (`{m['source_path']}`)" for m in pf_missing)
-            lines.append(f"- **원본 파일 누락**: {miss_list}")
+            lines.append(f"- **Missing source files**: {miss_list}")
         if pf_unreg or pf_missing:
             lines.append("")
 
@@ -656,9 +654,9 @@ def build_briefing_markdown(
     lines.extend([
         "---",
         "",
-        "## 한눈에 보는 자산 현황",
+        "## Assets at a Glance",
         "",
-        f"| 자산 | 상태 | 최근 {usage_days}일 | 스킬 효과 (없을 때 대비) | 핵심 메모 | 상세 |",
+        f"| Asset | Status | Last {usage_days}d | Skill Lift (vs Bare) | Notes | Report |",
         "| :--- | :--- | :---: | :--- | :--- | :---: |",
     ])
     for asset in sorted_assets:
@@ -667,9 +665,9 @@ def build_briefing_markdown(
         rep = reports[rep_idx] if isinstance(rep_idx, int) and 0 <= rep_idx < len(reports) else None
         st_label = _status_info(asset, rep)[0]
         memo = _short_memo(asset, rep)
-        use_cell = f"{usage_counts.get(name, 0)}회" if usage_total_sessions > 0 else "—"
+        use_cell = f"{usage_counts.get(name, 0)}" if usage_total_sessions > 0 else "—"
         lines.append(
-            f"| `{_esc_cell(name)}` | {_esc_cell(st_label)} | {use_cell} | {_sleep_cell(asset)} | {_esc_cell(memo)} | [보기](assets/{name}.md) |"
+            f"| `{_esc_cell(name)}` | {_esc_cell(st_label)} | {use_cell} | {_sleep_cell(asset)} | {_esc_cell(memo)} | [view](assets/{name}.md) |"
         )
     lines.append("")
 
@@ -678,22 +676,22 @@ def build_briefing_markdown(
     lines.extend([
         "---",
         "",
-        "## 자동화 & 기본 설정",
+        "## Automation & Config",
         "",
-        f"- **최근 실행**: {_latest_automation_line(walks, autos, radar)}",
+        f"- **Latest run**: {_latest_automation_line(walks, autos, radar)}",
     ])
     if schedule.get("connected"):
         entries = schedule.get("entries") or []
         names = ", ".join(f"`{e.get('name', '')}`" for e in entries[:3])
-        lines.append(f"- **주기 스케줄**: 연결됨 ({names})")
+        lines.append(f"- **Schedule**: connected ({names})")
     else:
-        lines.append('- **주기 스케줄**: 미연결 — *"평일 아침 9시마다 자동 순회 스케줄 걸어줘"*라고 말하면 설정합니다.')
+        lines.append('- **Schedule**: not configured — run `walker walk` via cron or launchd for periodic checks.')
     if cfg:
         lines.append(
-            f"- **생성 설정**: `{cfg.get('default_cli', 'antigravity')}` · 모델 `{cfg.get('default_model', '미지정')}` · 추론 `{cfg.get('default_effort', '기본')}` · 병렬 `{cfg.get('default_jobs', 4)}`"
+            f"- **Generator**: `{cfg.get('default_cli', 'auto')}` · model `{cfg.get('default_model', 'CLI default')}` · effort `{cfg.get('default_effort', 'default')}` · jobs `{cfg.get('default_jobs', 4)}`"
         )
         lines.append(
-            f"- **채점 설정**: `{cfg.get('judge_cli', cfg.get('default_cli', 'antigravity'))}` · 모델 `{cfg.get('judge_model', '생성 모델과 동일')}` · 추론 `{cfg.get('judge_effort', 'low')}` · 노후 기준 `{cfg.get('stale_days', 14)}일`"
+            f"- **Judge**: `{cfg.get('judge_cli', cfg.get('default_cli', 'auto'))}` · model `{cfg.get('judge_model', 'same as generator')}` · effort `{cfg.get('judge_effort', 'low')}` · stale `{cfg.get('stale_days', 14)}d`"
         )
     lines.append("")
 
@@ -712,7 +710,6 @@ def build_asset_report_markdown(
     del walker_script  # Conversation-first report does not dump raw python command lines
     name = str(asset.get("name", ""))
     st_label = _status_info(asset)[0]
-    mode = str(asset.get("gate_mode") or "strict")
 
     run_indices = list(asset.get("run_indices") or [])
     rep_idx = asset.get("representative")
@@ -727,24 +724,24 @@ def build_asset_report_markdown(
         "",
         f"# `{name}`",
         "",
-        f"> 상태: **{st_label}** · 스킬 효과 (없을 때 대비): {_sleep_cell(asset)}",
+        f"> Status: **{st_label}** · Skill lift (vs Bare): {_sleep_cell(asset)}",
         "",
-        "## 지금 할 일",
+        "## Next Action",
         "",
     ]
     for b in action_bullets:
-        lines.append(f"- {b.replace('1번', f'`{name}`')}")
+        lines.append(f"- {b.replace('#1', f'`{name}`')}")
     lines.append("")
 
     if asset.get("north_star"):
         lines.extend([
-            "## 핵심 목표",
+            "## North Star",
             "",
             f"> {asset['north_star']}",
             "",
         ])
         if asset.get("non_goals"):
-            lines.append("**금지 사항**")
+            lines.append("**Non-goals**")
             for ng in asset["non_goals"]:
                 lines.append(f"- {ng}")
             lines.append("")
@@ -757,12 +754,12 @@ def build_asset_report_markdown(
         summaries.sort(key=lambda r: order.index(r.get("id")) if r.get("id") in order else len(order))
         champ = _summary_for(rep, "champion")
         bare = _summary_for(rep, "bare")
-        split_ko = {"holdout": "최종 평가", "dev": "개선용 평가"}.get(str(rep.get("split", "")), str(rep.get("split", "-")))
+        split_lbl = {"holdout": "holdout", "dev": "dev"}.get(str(rep.get("split", "")), str(rep.get("split", "-")))
 
         lines.extend([
-            f"## 버전별 평가 비교 (`{split_ko}` · `{_date_short(rep.get('updated_at'))}`)",
+            f"## Version Comparison (`{split_lbl}` · `{_date_short(rep.get('updated_at'))}`)",
             "",
-            "| 버전 | 점수 | 대비 | 통과 | 길이 | 토큰 | 예산 검증 | 지연 | 반영 가능 |",
+            "| Version | Score | Delta | Pass | Length | Tokens | Budget | Latency | Gate |",
             "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ])
         for row in summaries:
@@ -772,20 +769,20 @@ def build_asset_report_markdown(
             base = champ if is_cand else (bare if cid == "champion" else None)
             delta_txt = "—"
             if base and not row.get("errors") and not base.get("errors") and score is not None and base.get("avg_score") is not None:
-                ref_lbl = "현재 대비" if is_cand else "없을 때 대비"
+                ref_lbl = "vs Champ" if is_cand else "vs Bare"
                 delta_txt = f"{ref_lbl} {_fmt_delta(float(score) - float(base['avg_score']))}"
             chars = int(row.get("prompt_chars") or 0)
             champ_chars = int(champ.get("prompt_chars") or 0) if champ else 0
             if chars and champ_chars and is_cand:
                 pct = (chars - champ_chars) / champ_chars * 100.0
-                chars_txt = f"{chars:,}자 ({pct:+.0f}%)"
+                chars_txt = f"{chars:,} ({pct:+.0f}%)"
             else:
-                chars_txt = f"{chars:,}자" if chars else "—"
+                chars_txt = f"{chars:,}" if chars else "—"
             tok_txt = f"{int(round(float(row['avg_tokens']))):,}" if row.get("avg_tokens") is not None else "—"
-            budget_txt = "통과" if row.get("budget_verified") else "미검증"
+            budget_txt = "PASS" if row.get("budget_verified") else "UNVERIFIED"
             lat_txt = f"{_fmt_num(row.get('avg_latency'), 1)}s" if row.get("avg_latency") is not None else "—"
             gate = gates.get(cid) if is_cand else None
-            gate_txt = ("승격 가능" if gate.get("eligible") else _GATE_KO.get(str(gate.get("status", "")).upper(), "미검증")) if gate else "—"
+            gate_txt = ("ELIGIBLE" if gate.get("eligible") else _GATE_LABEL.get(str(gate.get("status", "")).upper(), "UNVERIFIED")) if gate else "—"
             lines.append(
                 f"| {_vlabel(cid)} | **{_fmt_num(score)}** | {delta_txt} | `{row.get('passed', 0)}/{row.get('total', 0)}` | {chars_txt} | {tok_txt} | {budget_txt} | {lat_txt} | {gate_txt} |"
             )
@@ -796,25 +793,25 @@ def build_asset_report_markdown(
         non_bare = [s for s in summaries if s.get("id") != "bare"]
         budget_ok = bool(non_bare) and all(s.get("budget_verified") is True for s in non_bare)
         lines.extend([
-            "## 반영 조건 점검",
+            "## Promotion Gate Checklist",
             "",
-            f"- **필수 규칙**: "
-            + (f"승인됨 ({c_info.get('requirement_count', 0)}개)" if c_info.get("approved") else ("승인 대기" if c_info.get("exists") else "미등록")),
-            f"- **토큰·시간 예산 검증**: {'통과' if budget_ok else '미검증'}",
+            f"- **Behavior contract**: "
+            + (f"approved ({c_info.get('requirement_count', 0)})" if c_info.get("approved") else ("pending approval" if c_info.get("exists") else "missing")),
+            f"- **Token & time budget check**: {'PASS' if budget_ok else 'UNVERIFIED'}",
         ])
         for cid, gate in gates.items():
             if not str(cid).split("/")[-1].startswith("challenger_"):
                 continue
-            g_lbl = "승격 가능" if gate.get("eligible") else _GATE_KO.get(str(gate.get("status", "")).upper(), "미검증")
+            g_lbl = "ELIGIBLE" if gate.get("eligible") else _GATE_LABEL.get(str(gate.get("status", "")).upper(), "UNVERIFIED")
             reasons = [_humanize_reason(r) for r in (gate.get("reasons") or []) if _humanize_reason(r)]
-            reason_txt = " · ".join(dict.fromkeys(reasons)) if reasons else "사유 없음"
+            reason_txt = " · ".join(dict.fromkeys(reasons)) if reasons else "none"
             lines.append(f"- **{_vlabel(cid)}**: `{g_lbl}` — {reason_txt}")
             reqs = gate.get("requirements") or []
             if reqs:
-                lines.append("  <details><summary>세부 요구사항 " + str(len(reqs)) + "개 보기</summary>")
+                lines.append("  <details><summary>View " + str(len(reqs)) + " requirement(s)</summary>")
                 lines.append("")
                 for req in reqs:
-                    rlbl = _GATE_KO.get(str(req.get("status", "")).upper(), "미검증")
+                    rlbl = _GATE_LABEL.get(str(req.get("status", "")).upper(), "UNVERIFIED")
                     lines.append(f"  - `{req.get('id', '-')}` [{rlbl}]: {_humanize_reason(req.get('reason'))}")
                 lines.append("  </details>")
         lines.append("")
@@ -841,7 +838,7 @@ def build_asset_report_markdown(
                     "path": str(rec.get("path", "")),
                 })
         if artifacts:
-            lines.extend(["## 생성 산출물", ""])
+            lines.extend(["## Generated Artifacts", ""])
             for art in artifacts:
                 target_link = art["path"]
                 if asset_report_dir and art["path"]:
@@ -861,30 +858,30 @@ def build_asset_report_markdown(
         sec_diffs = rep.get("section_diffs") or {}
         diff_cands = [k for k, v in diffs.items() if isinstance(v, list) and v]
         if diff_cands:
-            lines.extend(["## 변경 내역 (Diff)", ""])
-            st_map = {"removed": "삭제", "added": "추가", "compressed": "축소", "expanded": "확장", "unchanged": "유지"}
+            lines.extend(["## Changes (Diff)", ""])
+            st_map = {"removed": "removed", "added": "added", "compressed": "compressed", "expanded": "expanded", "unchanged": "unchanged"}
             for cid in diff_cands:
                 d_lines = diffs[cid]
                 adds = sum(1 for ln in d_lines if ln.startswith("+") and not ln.startswith("+++"))
                 dels = sum(1 for ln in d_lines if ln.startswith("-") and not ln.startswith("---"))
-                lines.append(f"### 현재 버전 → {_vlabel(cid)} (`+{adds} / -{dels}줄`)")
+                lines.append(f"### Champion -> {_vlabel(cid)} (`+{adds} / -{dels} lines`)")
                 lines.append("")
                 s_list = sec_diffs.get(cid) or []
                 if s_list:
                     lines.extend([
-                        "<details><summary>섹션별 길이 변화 보기</summary>",
+                        "<details><summary>Section length changes</summary>",
                         "",
-                        "| 섹션 | 상태 | 현재 버전 | 후보 | 변화 |",
+                        "| Section | Status | Champion | Candidate | Delta |",
                         "| :--- | :---: | :---: | :---: | :---: |",
                     ])
                     for it in s_list:
                         dv = int(it.get("delta_chars") or 0)
                         lines.append(
-                            f"| {_esc_cell(it.get('heading'))} | {st_map.get(str(it.get('status')), '유지')} | {int(it.get('champ_chars') or 0):,}자 | {int(it.get('cand_chars') or 0):,}자 | {dv:+,}자 |"
+                            f"| {_esc_cell(it.get('heading'))} | {st_map.get(str(it.get('status')), 'unchanged')} | {int(it.get('champ_chars') or 0):,} | {int(it.get('cand_chars') or 0):,} | {dv:+,} |"
                         )
                     lines.extend(["", "</details>", ""])
                 lines.extend([
-                    f"<details><summary>Unified Diff 보기 (+{adds} / -{dels}줄)</summary>",
+                    f"<details><summary>Unified Diff (+{adds} / -{dels} lines)</summary>",
                     "",
                     "```diff",
                     *d_lines,
@@ -897,7 +894,7 @@ def build_asset_report_markdown(
     # Design critic
     critic = asset.get("critic")
     if isinstance(critic, dict):
-        lines.extend(["## 설계 진단", ""])
+        lines.extend(["## Design Critique", ""])
         if critic.get("verdict_summary"):
             lines.append(f"> {critic['verdict_summary']}")
             lines.append("")
@@ -911,9 +908,9 @@ def build_asset_report_markdown(
     asset_promos = [p for p in promotions if p.get("asset") == name]
     if run_indices or asset_promos:
         lines.extend([
-            "## 최근 평가·승격 이력",
+            "## Recent Evaluation & Promotion History",
             "",
-            "| 시각 | 구분 | 결과 |",
+            "| Time | Type | Result |",
             "| :---: | :---: | :--- |",
         ])
         for idx in run_indices[:5]:
@@ -924,14 +921,14 @@ def build_asset_report_markdown(
             b_row = _summary_for(r, "bare")
             if c_row and b_row and not c_row.get("errors") and not b_row.get("errors"):
                 delta = float(c_row["avg_score"]) - float(b_row["avg_score"])
-                summary = f"현재 버전 {_fmt_num(c_row['avg_score'], 0)} vs 스킬 없음 {_fmt_num(b_row['avg_score'], 0)} ({_fmt_delta(delta)})"
+                summary = f"Champion {_fmt_num(c_row['avg_score'], 0)} vs Bare {_fmt_num(b_row['avg_score'], 0)} ({_fmt_delta(delta)})"
             elif c_row:
-                summary = f"현재 버전 {_fmt_num(c_row.get('avg_score'), 0)} ({c_row.get('passed', 0)}/{c_row.get('total', 0)})"
+                summary = f"Champion {_fmt_num(c_row.get('avg_score'), 0)} ({c_row.get('passed', 0)}/{c_row.get('total', 0)})"
             else:
-                summary = str(r.get("verdict") or "완료")
+                summary = str(r.get("verdict") or "done")
             lines.append(f"| `{_date_short(r.get('updated_at'))}` | `{r.get('split', '-')}` | {_esc_cell(summary)} |")
         for ev in asset_promos[:5]:
-            lines.append(f"| `{_date_short(ev.get('generated_at'))}` | `승격` | **{_vshort(str(ev.get('candidate', '')))} 반영 완료** |")
+            lines.append(f"| `{_date_short(ev.get('generated_at'))}` | `promote` | **{_vshort(str(ev.get('candidate', '')))} promoted** |")
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"

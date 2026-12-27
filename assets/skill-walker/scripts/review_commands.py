@@ -76,9 +76,9 @@ def cmd_contract(args: argparse.Namespace) -> int:
         dev_cases = parse_eval_cases_yaml(dev_path) if dev_path.is_file() else []
         draft = draft_contract(asset, meta, dev_cases)
         req_path.write_text(json.dumps(draft, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"계약 초안(미승인)을 생성했다: {req_path}")
-        print(f"  요구사항 {len(draft['requirements'])}개, 참조 명세 {len(draft['references'])}개")
-        print("  다음 단계: requirements.json을 검토한 뒤 approved=true, approved_by를 기입해 확정하라.")
+        print(f"Generated unapproved contract draft: {req_path}")
+        print(f"  {len(draft['requirements'])} requirement(s), {len(draft['references'])} reference(s)")
+        print("  Next: review requirements.json and set approved=true with approved_by.")
         return 0
 
     champion = _resolve_champion_path(asset, meta)
@@ -138,15 +138,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 sources.append(p)
 
     verification_path = asset / "verification" / f"{cand_id}.json"
-    print(f"독립 계약 검증 (verify): {args.name} / {cand_id}")
-    print(f"  후보 경로   : {candidate_path}")
-    print(f"  증거 파일   : {len(sources)}개")
-    print(f"  저장 경로   : {verification_path}")
+    print(f"Independent contract verification (verify): {args.name} / {cand_id}")
+    print(f"  Candidate  : {candidate_path}")
+    print(f"  Evidence   : {len(sources)} file(s)")
+    print(f"  Output     : {verification_path}")
 
     if args.dry_run:
         mode = f"independent-cli ({args.cli})" if args.cli else "scaffold (UNVERIFIED)"
-        print(f"  실행 모드   : {mode}")
-        print("\n[dry-run] 검증 기록을 작성하지 않고 계획만 확인했다.")
+        print(f"  Mode       : {mode}")
+        print("\n[dry-run] Verification plan checked; no files written.")
         return 0
 
     try:
@@ -158,7 +158,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not evidence_map:
         # Include candidate entry file itself only as a fallback placeholder when scaffolding?
         # No: contract-format.md requires actual evidence files. Warn clearly if empty.
-        print("경고: 스테이징된 증거 파일이 없다. --evidence <path> 또는 --from-arena로 실제 산출물을 지정하라.", file=sys.stderr)
+        print("Warning: no staged evidence files. Pass --evidence <path> or --from-arena.", file=sys.stderr)
 
     req_results: dict[str, dict[str, str]] | None = None
     reviewed_by = (args.reviewer or "").strip()
@@ -169,7 +169,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
         effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
         if not evidence_map:
-            print("Error: --cli 독립 검증을 실행하려면 최소 1개 이상의 실제 증거 파일(--evidence 또는 --from-arena)이 필요하다.", file=sys.stderr)
+            print("Error: --cli independent verification requires at least 1 evidence file (--evidence or --from-arena).", file=sys.stderr)
             return 2
         evidence_snippets: list[str] = []
         for rel, digest in evidence_map.items():
@@ -193,17 +193,17 @@ def cmd_verify(args: argparse.Namespace) -> int:
             f"## Candidate ({candidate_path.name})\n{candidate_path.read_text(encoding='utf-8')[:8000]}\n\n"
             f"## Staged Evidence Files\n" + "\n\n".join(evidence_snippets) + "\n"
         )
-        print(f"  독립 리뷰어({cli_name}, 모델={model or 'default'}) 실행 중...", flush=True)
+        print(f"  Running independent reviewer ({cli_name}, model={model or 'default'})...", flush=True)
         raw_out, elapsed, _ = model_cli._run_cli_prompt(
             cli_name, reviewer_prompt, timeout=180, isolated=True, model=model, effort=effort
         )
         try:
             req_results = parse_reviewer_json(raw_out, req_ids)
         except ContractError as exc:
-            print(f"Error: 독립 리뷰어 응답 파싱 실패: {exc}", file=sys.stderr)
+            print(f"Error: failed to parse independent reviewer response: {exc}", file=sys.stderr)
             return 2
         reviewed_by = reviewed_by or f"independent-cli:{cli_name}:{model or 'default'}"
-        print(f"  독립 리뷰어 완료 [{elapsed:.1f}s]")
+        print(f"  Independent reviewer finished [{elapsed:.1f}s]")
     else:
         reviewed_by = reviewed_by or "scaffold:pending-human-review"
 
@@ -222,7 +222,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     verification_path.parent.mkdir(parents=True, exist_ok=True)
     verification_path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"검증 기록을 저장했다: {verification_path}")
+    print(f"Saved verification record: {verification_path}")
 
     check = check_contract(asset, candidate_path, champion)
     print(gates_markdown({cand_id: check | {"eligible": False}}))

@@ -30,6 +30,14 @@ DEFAULT_DISCOVER_DIRS: tuple[str, ...] = (
     "~/.agents/skills",
     "~/.claude/skills",
     "~/.codex/skills",
+    "~/.gemini/skills",
+    "~/.cursor/rules",
+)
+PROJECT_DISCOVER_DIRS: tuple[str, ...] = (
+    ".agents/skills",
+    ".claude/skills",
+    ".codex/skills",
+    ".cursor/rules",
 )
 
 # Thresholds for context budget & bloat warnings
@@ -359,9 +367,19 @@ def discover_skills(
         for entry in entries:
             if entry.name.startswith((".", "_")):
                 continue
+            item_kind = "skill"
             skill_md = entry / "SKILL.md"
             try:
-                if not skill_md.is_file():
+                if skill_md.is_file():
+                    pass
+                elif (
+                    root.name == "rules"
+                    and entry.is_file()
+                    and entry.suffix.lower() in (".mdc", ".md")
+                ):
+                    skill_md = entry
+                    item_kind = "rule"
+                else:
                     continue
             except OSError:
                 continue
@@ -376,7 +394,8 @@ def discover_skills(
                 continue
 
             fm, body = parse_skill_frontmatter(text)
-            raw_name = fm.get("name") or entry.name
+            fallback_name = entry.stem if item_kind == "rule" else entry.name
+            raw_name = fm.get("name") or fallback_name
             slug = _slugify(raw_name)
             description = fm.get("description") or ""
             if not description:
@@ -423,7 +442,7 @@ def discover_skills(
             rec = {
                 "name": display_name,
                 "slug": slug,
-                "kind": "skill",
+                "kind": item_kind,
                 "description": description,
                 "source_path": portable_src,
                 "resolved_path": resolved,
@@ -558,11 +577,11 @@ def analyze_portfolio(
             both_lack_boundary = not sa["has_negative_boundary"] and not sb["has_negative_boundary"]
 
             if severity == "high":
-                rec = "역할이 크게 겹칩니다. 하나로 병합하거나 두 스킬 모두에 비트리거 경계('언제 쓰지 않는지')를 명시하세요."
+                rec = "Strong role overlap. Merge them or add explicit non-trigger boundaries to both descriptions."
             elif both_lack_boundary:
-                rec = "두 스킬 모두 비트리거 경계가 없습니다. description에 우선순위나 제외 조건을 추가하세요."
+                rec = "Neither skill defines a non-trigger boundary. Add priority or exclusion rules to descriptions."
             else:
-                rec = "일부 키워드가 겹칩니다. 의도치 않은 스킬 호출이 없는지 description 경계를 확인하세요."
+                rec = "Some keywords overlap. Verify description boundaries to prevent misrouting."
 
             collisions.append(
                 {
@@ -585,11 +604,11 @@ def analyze_portfolio(
             continue
         reasons: list[str] = []
         if s["lines"] >= BLOAT_BODY_LINES:
-            reasons.append(f"본문 {s['lines']}줄")
+            reasons.append(f"body {s['lines']} lines")
         if s["body_tokens"] >= BLOAT_BODY_TOKENS:
-            reasons.append(f"본문 약 {s['body_tokens']:,}토큰")
+            reasons.append(f"body ~{s['body_tokens']:,} tok")
         if s["desc_chars"] >= BLOAT_DESC_CHARS:
-            reasons.append(f"설명 {s['desc_chars']}자(상주 ~{s['desc_tokens']}토큰)")
+            reasons.append(f"desc {s['desc_chars']} chars (always-on ~{s['desc_tokens']} tok)")
         if reasons:
             bloated.append(
                 {
