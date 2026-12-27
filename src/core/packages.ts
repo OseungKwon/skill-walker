@@ -49,11 +49,12 @@ export function bundleFiles(entry: string): Record<string, Buffer> {
   if (entryName !== "SKILL.md" || !names.includes("SKILL.md")) {
     throw new Error("Package entry must be SKILL.md");
   }
+  const resolvedDir = fs.existsSync(dir) ? fs.realpathSync(dir) : dir;
   const result: Record<string, Buffer> = {};
   for (const name of names) {
     safeName(name);
     const full = path.join(dir, name);
-    if (isSymlink(full) || !isRelativeTo(fs.existsSync(full) ? fs.realpathSync(full) : full, dir) || !isFile(full)) {
+    if (isSymlink(full) || !isRelativeTo(fs.existsSync(full) ? fs.realpathSync(full) : full, resolvedDir) || !isFile(full)) {
       throw new Error(`Invalid package file: ${name}`);
     }
     result[name] = fs.readFileSync(full);
