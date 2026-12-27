@@ -175,7 +175,7 @@ function main() {
     return;
   }
 
-  const status = run("git", ["status", "--porcelain"], { capture: true }).trim();
+  const status = run("git", ["status", "--porcelain", "--untracked-files=no"], { capture: true }).trim();
   if (status) {
     console.error("커밋되지 않은 변경 사항이 있습니다. 먼저 정리한 뒤 다시 실행하세요.\n" + status);
     process.exit(1);
