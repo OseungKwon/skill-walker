@@ -1,0 +1,36 @@
+name: Skill Portfolio Check
+
+on:
+  pull_request:
+    paths:
+      - ".agents/skills/**"
+      - ".claude/skills/**"
+      - ".codex/skills/**"
+      - ".cursor/rules/**"
+
+jobs:
+  skill-walker-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Replace with your pinned release or submodule path to skill-walker
+      - name: Checkout skill-walker
+        uses: actions/checkout@v4
+        with:
+          repository: owner/skill-walker
+          path: .skill-walker-engine
+
+      - name: Run deterministic skill portfolio gate (0 LLM calls)
+        run: |
+          python3 .skill-walker-engine/scripts/walker.py discover \
+            --path .agents/skills \
+            --path .claude/skills \
+            --path .codex/skills \
+            --path .cursor/rules \
+            --ci \
+            --max-desc-tokens 1500

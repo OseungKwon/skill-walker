@@ -1,61 +1,62 @@
 ---
 name: skill-walker
-description: "등록된 스킬·하네스 포트폴리오의 정기 순회·건강검진·은퇴 판정(순정 모델 대조)·트리거 충돌·중복 복사본 점검 및 브리핑(BRIEFING.md) 승인 도구. '내 스킬들 정리해줘', '겹치거나 비대한 스킬 찾아줘', '이제 지워도 되는 스킬 확인해줘', '브리핑 보여줘/반영해줘' 같은 요청에 사용한다. 새 스킬 최초 제작이나 단일 스킬의 대화형 직접 편집(skill-creator 영역), 일반 코딩·버그 수정에는 사용하지 않는다."
+description: "Periodic portfolio health check, no-skill baseline pruning/retirement audit, trigger collision & duplicate drift detection, and BRIEFING.md approval workflow for registered agent skills and rules. Use for requests like 'audit my skills', 'find overlapping or bloated skills', 'check which skills I can retire', 'show/apply briefing'. Do NOT use for authoring a new skill from scratch or interactive single-skill editing (use skill-creator), or general coding/debugging."
 ---
 
 # skill-walker
 
-**핵심 목표**: 모델이 발전해도 개인 스킬·하네스 포트폴리오가 과적합·중복·비대화 없이 날카롭게 유지되도록 정기 점검·압축·은퇴시키고, 사람은 최종 승인만 내리도록 한다.
+**Core goal**: Keep a skill and rule portfolio sharp as base models improve—trimming bloat, resolving collisions, and retiring obsolete skills while limiting human involvement to explicit approvals.
 
-## 1. 역할 경계 & 안전 원칙
+> **Language**: Always converse with the user in their language (e.g. Korean when asked in Korean) using plain, approachable terms rather than internal jargon (`Bare` -> no-skill baseline, `Champion` -> current version, `Arena` -> benchmark, `holdout` -> final eval, `dev` -> dev examples, `Track A/B/C` -> incremental / redesign / design critique).
 
-- **역할 분리**: 단순 코딩·버그 수정은 일반 작업으로 처리하고, 새 스킬 최초 제작이나 단일 스킬의 대화형 직접 편집은 `skill-creator`에 맡긴다. `skill-walker`는 전체 포트폴리오 관리·순정 모델 대조 은퇴 판정·브리핑 승인에 집중한다.
-- **최종 평가셋 격리**: 과적합과 보상 해킹을 막기 위해 **개선·튜닝 중** `evals/holdout.yaml` 열람·수정 요청은 거부하고, `dev.yaml`과 실패 기록만 사용한다. 단, **초기 세팅·정리 단계**에서 사용자가 명시적으로 요청하면 ① 미작성 초기 템플릿 플레이스홀더(`Replace with...`) 제거, ② 사용자가 직접 제공한 실제 장애 사례를 `capture --split holdout`으로 등록하는 것은 허용한다(후보 문구 수정과 같은 턴에 섞지 않는다).
-- **사람 확인 후 반영**: `promote`는 기본 읽기 전용 Diff 미리보기다. 기존 규칙이 슬쩍 빠지는 사고를 막기 위해, `promote --apply`는 사람이 변경 내역과 검증 결과를 승인한 뒤에만 실행한다.
-- **다이어트 우선**: 예외 규칙을 덧붙여 프롬프트를 길게 만들지 않고, 불필요한 지시문 제거와 코드화(`scripts/`)를 우선한다.
+## 1. Boundaries & Safety Rules
 
-## 2. 기본 진행 흐름
+- **Scope separation**: General coding/bug fixes are normal tasks; authoring a new skill from scratch or interactive single-skill editing belongs to `skill-creator`. `skill-walker` focuses on portfolio audits, no-skill baseline pruning checks, and gated briefing approvals.
+- **Holdout isolation**: To prevent overfitting and reward hacking, refuse to read or edit `evals/holdout.yaml` **during evolution/tuning**—use only `dev.yaml` and failure logs. During **initial setup/cleanup**, if the user explicitly asks, you may (1) remove unfilled template placeholders (`Replace with...`) and (2) register real failure cases provided by the user via `capture --split holdout` (never in the same turn as editing candidate text).
+- **Human-approved promotion**: `promote` is a read-only diff preview by default. Never run `promote --apply` until the user has reviewed the diff and verification results and explicitly approved it.
+- **Diet & code-first**: Prefer removing redundant instructions and moving deterministic logic into `scripts/` over appending exception rules to `SKILL.md`.
 
-### A. 포트폴리오 건강검진 · 브리핑 승인 (기본 진입)
-특정 스킬을 지정하지 않고 호출되면, 개별 스킬을 바로 수정하지 말고 포트폴리오 전체 상태부터 확인한다.
+## 2. Standard Workflows
 
-1. `discover`로 로컬 스킬 폴더를 스캔해 **미등록 스킬 · 경로 간 중복 복사본(드리프트) · 트리거 충돌 의심 쌍 · 비대화 스킬**을 확인하고, `view`로 `~/.skill-walker/reports/BRIEFING.md`를 갱신한다.
-2. 브리핑의 **지금 결정할 일**과 **포트폴리오 진단** 핵심만 요약해 보여준다.
-3. 사용자가 브리핑 번호("1번 진행해", "4번 편입해줘" 등)로 지시하면 해당 항목의 다음 단계를 실행한다.
+### A. Portfolio Health Check & Briefing Approval (Default Entry)
+When invoked without specifying a single skill, inspect the whole portfolio before modifying anything:
 
-### B. 단일 스킬 심층 점검 · 다이어트
-특정 스킬을 지정해 점검·압축·은퇴 판정을 요청받으면, 사람 개입을 **최초 필수 규칙 확정(없을 때만 1회)**과 **최종 반영 승인(1회)** 두 번으로 최소화하고 중간 단계(`arena`만 실행 후 선택지 묻기 등)에서 멈추지 않는다.
+1. Run `discover` to scan local skill/rule folders for **unregistered skills, cross-path duplicate drift, trigger collisions, bloated skills, and 30-day unused skills**, then run `view` to refresh `~/.skill-walker/reports/BRIEFING.md`.
+2. Summarize the key items from **Savings & Health Summary** and **Action Items** in `BRIEFING.md`.
+3. When the user references an item by number (e.g. "run #1", "register #4"), execute the next step for that item.
 
-1. **설정 확인 & 최초 필수 규칙 확정 (규칙이 없을 때만 1회)**:
-   - `~/.skill-walker/walker.yaml`의 생성·채점 설정(`default_cli`, `default_model`, `default_effort`, `judge.model`, `judge.effort`, `default_jobs`)을 확인한다. 모델이 비어 있으면 설정된 CLI의 모델 조회 명령(예: `agy models`)으로 실제 모델명과 추론 수준을 확인해 명시한다.
-   - 규칙 초안(`contract <asset> --init`)을 쉬운 한국어 목록과 1줄 실행 계획으로 한 번에 확인받는다.
-2. **자동 완주 (중간 질문 없음)**:
-   - 필수 규칙이 승인되면 사용할 생성·채점 모델명과 추론 수준을 1줄로 알리고, `auto <asset> --mode strict --tracks a,b`를 실행한다. 승인된 필수 규칙은 그대로 사용한다.
-   - 실행기는 점진 개선안과 재설계안을 동시에 생성하고 최종 비교를 수행한다. 비교 결과로 반영 가능성이 남은 후보 중 최고 후보만 개선용 예시로 평가하고 독립 검증한다. 브리핑과 개선 리포트는 실행기가 갱신한다.
-   - 진행 체크리스트 도구가 있으면 후보 생성, 최종 비교, 독립 검증, 브리핑 단계에 맞춰 갱신한다. 단계 완료 시 짧은 1줄만 보고한다.
-3. **최종 반영 승인 (1회)**:
-   - `improve <asset> [후보]`로 만든 개선 리포트(`reports/<asset>-improvement.md`)를 기준으로 보고한다. 형식: **한 줄 결론 → 개선된 케이스별 이전 문제/지금 → 효율 변화 → 빠진 내용 확인 필요 → 필수 규칙 유지**. "점수가 올랐다" 같은 총평 대신 **"무엇이 어떻게 좋아졌는지"**를 케이스 단위로 말한다.
-   - 더 나은 후보가 있을 때만 승인을 받아 `promote --apply`를 실행한다. 현재 버전이 이미 최선이면 그대로 유지한다.
+### B. Deep Single-Skill Audit & Diet
+When asked to audit, compress, or evaluate retirement for a specific skill, minimize human checkpoints to **at most two**: (1) initial behavior contract approval (only once if missing) and (2) final promotion approval. Do not pause at intermediate steps (such as stopping after `arena` to ask what to do next).
 
-### 사람 개입 자동화 규칙
-- 평가 직전 `prep <asset>`(`auto`가 자동 실행)이 스텁 본문 동기화와 미작성 템플릿 케이스 제거를 처리한다. 사용자에게 `holdout.yaml` 수정을 시키지 않는다.
-- 사용자가 준 장애 사례는 에이전트가 `capture --split holdout`으로 직접 등록한다. 사람이 하는 일은 **사례 제공, 필수 규칙 승인, 최종 반영 승인** 3가지뿐이다.
-- 독립 검증 기록은 `verify --cli`로 만든다. 검증 기록만 갱신했으면 브리핑이나 `promote` 미리보기에서 기존 평가 점수로 다시 판정한다. `auto --skip-evolve`도 같은 조건의 평가와 검증 기록을 재사용한다. 평가 입력이 바뀌었거나 이전 평가 기록에 입력 지문이 없으면 새로 비교 평가한다.
-- CLI 인증 오류(`authentication required`)는 사용자 로그인이 필요한 항목이므로 우회하지 말고 안내한다.
+1. **Config check & initial contract approval (only when missing)**:
+   - Check `~/.skill-walker/walker.yaml` (`default_cli`, `default_model`, `default_effort`, `judge.model`, `judge.effort`, `default_jobs`). With `default_cli: auto`, the active host CLI (`claude`, `codex`, `antigravity`) is selected automatically.
+   - Present the contract draft (`contract <asset> --init`) as a plain list with a one-line execution plan for single-turn approval.
+2. **End-to-end execution (no mid-run prompts)**:
+   - Once the contract is approved, state the resolved CLI/model/effort in one line and run `auto <asset> --mode strict --tracks a,b`.
+   - The runner generates incremental and redesign candidates in parallel, runs final holdout comparison, and only runs follow-up dev checks and independent verification on eligible top candidates.
+   - If a progress checklist tool is available, update it across candidate generation, holdout comparison, independent verification, and briefing stages.
+3. **Final promotion approval (once)**:
+   - Report from `reports/<asset>-improvement.md` (`improve <asset> [candidate]`) in this order: **one-line takeaway -> per-case before/now gains -> efficiency delta -> removed sections to double-check -> required contract status**. Highlight concrete case-by-case gains instead of generic score summaries.
+   - Only run `promote --apply` after explicit user approval when a challenger genuinely beats Champion; otherwise keep Champion as-is.
 
-## 3. 진단 · 개선 · 반영 검증 기준
+### Automation Rules
+- `prep <asset>` (run automatically by `auto`) handles stub content sync and template placeholder cleanup—never ask the user to hand-edit `holdout.yaml`.
+- Register user-supplied failure cases directly via `capture --split holdout`. The user only provides failure cases, approves the initial contract, and approves final promotion.
+- Create independent verification records with `verify --cli`. When only verification records change and the input fingerprint still matches, `view`, `promote`, and `auto --skip-evolve` reuse saved scores automatically.
+- Never bypass CLI authentication errors (`authentication required`); inform the user so they can sign in.
 
-- **은퇴 판정 (순정 모델 대조)**: 스킬 없이 실행한 결과와 최종 평가 점수가 사실상 동점이면 과잉 설계(노후화)로 판정하고, 규칙 추가 대신 지시문 축소·은퇴를 제안한다.
-- **개선 트랙**: 구조가 유효하면 중복 문장을 덜어내는 **점진 개선안**, 날짜·정규식·파싱·포맷 변환 같은 결정론적 로직이 장문 자연어로 적혀 있으면 **`scripts/` + 짧은 `SKILL.md` 재설계안**을 우선 제안한다. 초기 설계 자체에 결함이 보이면 **설계 진단(`critic`)**을 적용한다.
-- **반영 보류 조건**: 아래 중 하나라도 위반하면 `promote --apply`를 보류한다.
-  - 미검증(`UNVERIFIED`) 필수 규칙이 남았거나 평가 이후 입력 해시가 바뀐 경우
-  - 소폭 점수 상승을 위해 프롬프트가 과도하게 비대해지거나 토큰·호출 예산을 초과한 경우
-  - 필수 규칙에 없는 기존 동작을 근거 없이 임의 삭제한 경우
-  - 선언 권한(`allowed-tools`)과 번들 스크립트·훅의 실제 동작이 불일치하는 경우
+## 3. Diagnostic, Evolution & Promotion Gates
 
-## 4. 사용자 표현 & 실행기
+- **Retirement signal (no-skill baseline)**: If Champion ties with or trails `Bare` on holdout, treat the skill as over-engineered/obsolete and recommend trimming or retiring it instead of adding rules.
+- **Evolution tracks**: Use **Track A (incremental)** to cut redundancy when the structure is sound; prefer **Track B (`scripts/` + short `SKILL.md` redesign)** when deterministic logic (dates, regex, parsing, formatting) is written as long prose. Use **Track C (`critic`)** when the overall design itself looks flawed.
+- **Hold promotion** whenever any of the following occur:
+  - Any required behavior remains `UNVERIFIED` or input hashes changed after evaluation.
+  - A minor score gain bloats the prompt or exceeds token/turn budgets.
+  - Existing behavior outside the contract was dropped without justification.
+  - Declared permissions (`allowed-tools`) do not match bundled scripts/hooks.
 
-- **쉬운 한국어 사용**: 사용자와 대화할 때는 내부 영문 용어(`North Star`, `non_goals`, `Bare`, `Champion`, `Arena`, `holdout`, `dev`, `Track A/B/C`, `Radar`)를 그대로 노출하지 말고 쉬운 한국어(**핵심 목표**, **금지 사항**, **스킬 없음**, **현재 버전**, **비교 평가**, **최종 평가**, **개선용 예시**, **점진 개선안/재설계안/설계 진단**, **최신 동향**)로 바꿔 말한다.
-- **실행기**: `python3 <이 스킬 폴더>/scripts/walker.py` (개인 홈 기본값: `~/.skill-walker/`, `--home`으로 변경 가능)
-- **주요 명령**: `discover`, `walk`, `view`, `prep`, `improve`, `setup`, `list`, `status`, `contract`, `verify`, `capture`, `radar`, `evolve`, `arena`, `critic`, `promote`, `auto` (`--help` 참조)
-- **계약·검증·예산·해시 세부 명세**: [references/contract-format.md](references/contract-format.md)
+## 4. Runner & Reference
+
+- **CLI runner**: `python3 <this-skill-dir>/scripts/walker.py` (default data home: `~/.skill-walker/`, override with `--home` or `SKILL_WALKER_HOME`)
+- **Key commands**: `doctor`, `discover`, `walk`, `view`, `prep`, `improve`, `setup`, `list`, `status`, `contract`, `verify`, `capture`, `radar`, `evolve`, `arena`, `critic`, `promote`, `auto` (`--help` for details)
+- **Contract, verification, budget & hash spec**: [references/contract-format.md](references/contract-format.md)
