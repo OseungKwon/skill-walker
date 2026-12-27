@@ -279,7 +279,15 @@ export function resolveBackend(
     return { mode: "none", reason: "No API key or OLLAMA_HOST found in environment" };
   }
 
-  // auto: 1) installed CLI (PATH or .app bundle) -> 2) host agent session -> 3) direct API
+  // auto: inside an active agent chat session, prefer host delegation to avoid nested sandbox auth/network failures;
+  // outside chat (normal terminal), prefer installed CLI (PATH or .app bundle) -> direct API.
+  if (hostSession) {
+    return {
+      mode: "host",
+      hostAgent: hostSession,
+      reason: `Active ${hostSession} chat session detected; using host-agent delegation (avoids nested sandbox auth errors)`,
+    };
+  }
   const det = installed[preferredCli] ?? Object.values(installed)[0];
   if (det) {
     return {
@@ -288,13 +296,6 @@ export function resolveBackend(
       binaryPath: det.binaryPath,
       binarySource: det.source,
       reason: `Detected ${det.cli} CLI (${det.source})`,
-    };
-  }
-  if (hostSession) {
-    return {
-      mode: "host",
-      hostAgent: hostSession,
-      reason: `No terminal CLI found; delegating to active ${hostSession} session`,
     };
   }
   if (apis.length > 0) {

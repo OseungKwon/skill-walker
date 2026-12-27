@@ -38,13 +38,13 @@ export function bareVerdict(championScore: number | null | undefined, bareScore:
   }
   const delta = Math.round((championScore - bareScore) * 10) / 10;
   if (delta >= 5) {
-    return { badge: `효과 있음 (기본 AI보다 +${delta.toFixed(1)}점)`, delta, state: "awake" };
+    return { badge: `효과 있음 (스킬 없음 대비 +${delta.toFixed(1)}점)`, delta, state: "awake" };
   }
   if (delta <= -5) {
-    return { badge: `오히려 방해 (기본 AI보다 ${delta.toFixed(1)}점 — 삭제 추천)`, delta, state: "drag" };
+    return { badge: `오히려 방해 (스킬 없음 대비 ${delta.toFixed(1)}점 — 삭제 추천)`, delta, state: "drag" };
   }
   const sign = delta >= 0 ? "+" : "";
-  return { badge: `효과 비슷 (기본 AI와 ${sign}${delta.toFixed(1)}점 — 지워도 됨)`, delta, state: "asleep" };
+  return { badge: `효과 비슷 (스킬 없음과 ${sign}${delta.toFixed(1)}점 — 지워도 됨)`, delta, state: "asleep" };
 }
 
 export function classifyPortfolioSleep(
@@ -89,8 +89,8 @@ export function classifyPortfolioSleep(
       state = "asleep";
       reasons.push(
         delta < -2
-          ? `기본 AI보다 오히려 못함 (${delta.toFixed(1)}점)`
-          : `기본 AI와 차이 없음 (${delta >= 0 ? "+" : ""}${delta.toFixed(1)}점)`,
+          ? `스킬 없음보다 오히려 못함 (${delta.toFixed(1)}점)`
+          : `스킬 없음과 차이 없음 (${delta >= 0 ? "+" : ""}${delta.toFixed(1)}점)`,
       );
       if (isUnused) reasons.push(`최근 ${portfolio.usage?.days ?? 30}일간 안 씀`);
       action = "삭제 추천";
@@ -109,7 +109,7 @@ export function classifyPortfolioSleep(
       action = "핵심만 남기고 짧게 줄이기";
     } else {
       state = "awake";
-      if (delta !== null && delta > 2) reasons.push(`기본 AI보다 +${delta.toFixed(1)}점 더 잘함`);
+      if (delta !== null && delta > 2) reasons.push(`스킬 없음 대비 +${delta.toFixed(1)}점 더 잘함`);
       else reasons.push("잘 쓰이고 있고 문제없음");
     }
 

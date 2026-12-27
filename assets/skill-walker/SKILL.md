@@ -8,8 +8,14 @@ description: "Periodic portfolio health check, no-skill baseline pruning/retirem
 **Core goal**: Keep a skill and rule portfolio sharp as base models improve—trimming bloat, resolving collisions, and retiring obsolete skills while limiting human involvement to explicit approvals.
 
 > **Language & Tone (쉬운 일상어 필수)**: Always converse with the user in their language (e.g. Korean when asked in Korean) as if explaining to a busy friend—**never** use technical/translated jargon like `스킬 미적용 기준선`, `우위 검증`, `드리프트`, `트리거 충돌`, `컨텍스트 부하`, `Bare`, `Champion`, `Arena`, `holdout`, `Track A/B/C`.
-> - Bad: *"스킬 미적용 기준선 대비 우위가 검증되어 있습니다. 8번 드리프트 비교해줘."*
-> - Good: *"이 3개는 기본 AI만 쓸 때보다 확실히 효과가 좋아요. 원하시는 번호를 골라주세요 (예: '8번 중복된 파일 뭐가 다른지 비교해줘', '10번 너무 긴 설명 짧게 줄여줘')."*
+> - **대조 대상 이름 고정 (혼동 금지)**: Never pair `기존` with `기본 AI` (they look too similar). Always label the 4 variants unmistakably:
+>   - `Champion` → **현재 스킬**
+>   - `Bare` → **스킬 없음**
+>   - `Challenger A` → **수정안 A (짧게 다듬기)**
+>   - `Challenger B` → **수정안 B (코드로 재설계)**
+> - Bad: *"기존 50점 → A 60점 / B 85점 / 기본 AI 90점"*
+> - Good: *"현재 스킬 50점(실패) → 수정안 A 60점(실패) / 수정안 B 85점(통과) / 스킬 없음 90점(통과)"*
+> - Good: *"이 3개는 스킬 없이 돌릴 때보다 확실히 효과가 좋아요. 원하시는 번호를 골라주세요 (예: '8번 중복된 파일 뭐가 다른지 비교해줘', '10번 너무 긴 설명 짧게 줄여줘')."*
 
 ## 1. Boundaries & Safety Rules
 

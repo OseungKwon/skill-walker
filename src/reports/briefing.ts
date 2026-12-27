@@ -141,7 +141,7 @@ export function generateBriefingMarkdown(): { briefingPath: string; content: str
   if (assets.length === 0) {
     lines.push(`등록된 스킬이 없습니다. \`${WALKER_CMD} discover --register\`로 추가하세요.`);
   } else {
-    lines.push("| 스킬 | 종류 | 기본 AI와 비교 결과 | 최근 리포트 |");
+    lines.push("| 스킬 | 종류 | 스킬 없음 대비 효과 | 최근 리포트 |");
     lines.push("| --- | --- | --- | --- |");
     fs.mkdirSync(path.join(paths.reportsDir, "assets"), { recursive: true });
     for (const assetDir of assets) {

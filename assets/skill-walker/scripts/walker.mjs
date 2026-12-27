@@ -8758,6 +8758,13 @@ function resolveBackend(cfg = null, explicitBackend = "", explicitCli = "", env 
     }
     return { mode: "none", reason: "No API key or OLLAMA_HOST found in environment" };
   }
+  if (hostSession) {
+    return {
+      mode: "host",
+      hostAgent: hostSession,
+      reason: `Active ${hostSession} chat session detected; using host-agent delegation (avoids nested sandbox auth errors)`
+    };
+  }
   const det = installed[preferredCli] ?? Object.values(installed)[0];
   if (det) {
     return {
@@ -8766,13 +8773,6 @@ function resolveBackend(cfg = null, explicitBackend = "", explicitCli = "", env 
       binaryPath: det.binaryPath,
       binarySource: det.source,
       reason: `Detected ${det.cli} CLI (${det.source})`
-    };
-  }
-  if (hostSession) {
-    return {
-      mode: "host",
-      hostAgent: hostSession,
-      reason: `No terminal CLI found; delegating to active ${hostSession} session`
     };
   }
   if (apis.length > 0) {
@@ -9442,13 +9442,13 @@ function bareVerdict(championScore, bareScore) {
   }
   const delta = Math.round((championScore - bareScore) * 10) / 10;
   if (delta >= 5) {
-    return { badge: `\uD6A8\uACFC \uC788\uC74C (\uAE30\uBCF8 AI\uBCF4\uB2E4 +${delta.toFixed(1)}\uC810)`, delta, state: "awake" };
+    return { badge: `\uD6A8\uACFC \uC788\uC74C (\uC2A4\uD0AC \uC5C6\uC74C \uB300\uBE44 +${delta.toFixed(1)}\uC810)`, delta, state: "awake" };
   }
   if (delta <= -5) {
-    return { badge: `\uC624\uD788\uB824 \uBC29\uD574 (\uAE30\uBCF8 AI\uBCF4\uB2E4 ${delta.toFixed(1)}\uC810 \u2014 \uC0AD\uC81C \uCD94\uCC9C)`, delta, state: "drag" };
+    return { badge: `\uC624\uD788\uB824 \uBC29\uD574 (\uC2A4\uD0AC \uC5C6\uC74C \uB300\uBE44 ${delta.toFixed(1)}\uC810 \u2014 \uC0AD\uC81C \uCD94\uCC9C)`, delta, state: "drag" };
   }
   const sign = delta >= 0 ? "+" : "";
-  return { badge: `\uD6A8\uACFC \uBE44\uC2B7 (\uAE30\uBCF8 AI\uC640 ${sign}${delta.toFixed(1)}\uC810 \u2014 \uC9C0\uC6CC\uB3C4 \uB428)`, delta, state: "asleep" };
+  return { badge: `\uD6A8\uACFC \uBE44\uC2B7 (\uC2A4\uD0AC \uC5C6\uC74C\uACFC ${sign}${delta.toFixed(1)}\uC810 \u2014 \uC9C0\uC6CC\uB3C4 \uB428)`, delta, state: "asleep" };
 }
 function classifyPortfolioSleep(portfolio, bareDeltas = {}) {
   const skills = (portfolio.skills ?? []).filter(
@@ -9484,7 +9484,7 @@ function classifyPortfolioSleep(portfolio, bareDeltas = {}) {
     if (delta !== null && delta <= 2) {
       state = "asleep";
       reasons.push(
-        delta < -2 ? `\uAE30\uBCF8 AI\uBCF4\uB2E4 \uC624\uD788\uB824 \uBABB\uD568 (${delta.toFixed(1)}\uC810)` : `\uAE30\uBCF8 AI\uC640 \uCC28\uC774 \uC5C6\uC74C (${delta >= 0 ? "+" : ""}${delta.toFixed(1)}\uC810)`
+        delta < -2 ? `\uC2A4\uD0AC \uC5C6\uC74C\uBCF4\uB2E4 \uC624\uD788\uB824 \uBABB\uD568 (${delta.toFixed(1)}\uC810)` : `\uC2A4\uD0AC \uC5C6\uC74C\uACFC \uCC28\uC774 \uC5C6\uC74C (${delta >= 0 ? "+" : ""}${delta.toFixed(1)}\uC810)`
       );
       if (isUnused) reasons.push(`\uCD5C\uADFC ${portfolio.usage?.days ?? 30}\uC77C\uAC04 \uC548 \uC500`);
       action = "\uC0AD\uC81C \uCD94\uCC9C";
@@ -9503,7 +9503,7 @@ function classifyPortfolioSleep(portfolio, bareDeltas = {}) {
       action = "\uD575\uC2EC\uB9CC \uB0A8\uAE30\uACE0 \uC9E7\uAC8C \uC904\uC774\uAE30";
     } else {
       state = "awake";
-      if (delta !== null && delta > 2) reasons.push(`\uAE30\uBCF8 AI\uBCF4\uB2E4 +${delta.toFixed(1)}\uC810 \uB354 \uC798\uD568`);
+      if (delta !== null && delta > 2) reasons.push(`\uC2A4\uD0AC \uC5C6\uC74C \uB300\uBE44 +${delta.toFixed(1)}\uC810 \uB354 \uC798\uD568`);
       else reasons.push("\uC798 \uC4F0\uC774\uACE0 \uC788\uACE0 \uBB38\uC81C\uC5C6\uC74C");
     }
     counts[state]++;
@@ -12281,7 +12281,7 @@ function generateBriefingMarkdown() {
   if (assets.length === 0) {
     lines.push(`\uB4F1\uB85D\uB41C \uC2A4\uD0AC\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \`${WALKER_CMD} discover --register\`\uB85C \uCD94\uAC00\uD558\uC138\uC694.`);
   } else {
-    lines.push("| \uC2A4\uD0AC | \uC885\uB958 | \uAE30\uBCF8 AI\uC640 \uBE44\uAD50 \uACB0\uACFC | \uCD5C\uADFC \uB9AC\uD3EC\uD2B8 |");
+    lines.push("| \uC2A4\uD0AC | \uC885\uB958 | \uC2A4\uD0AC \uC5C6\uC74C \uB300\uBE44 \uD6A8\uACFC | \uCD5C\uADFC \uB9AC\uD3EC\uD2B8 |");
     lines.push("| --- | --- | --- | --- |");
     fs15.mkdirSync(path15.join(paths.reportsDir, "assets"), { recursive: true });
     for (const assetDir of assets) {
