@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -77,6 +78,86 @@ PRICING_PATH = (
 
 
 WALK_STATE_PATH = HOME_DIR / "state.json"
+
+
+VALID_CLIS = ("claude", "codex", "antigravity")
+
+
+def detect_host_cli(env: dict[str, str] | None = None) -> str:
+    """Detect which coding-agent CLI is currently hosting this process, if any."""
+    source = os.environ if env is None else env
+    if any(
+        source.get(k)
+        for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID")
+    ):
+        return "claude"
+    if any(
+        source.get(k)
+        for k in ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_SANDBOX", "CODEX_CI", "CODEX_MANAGED_BY_NPM")
+    ):
+        return "codex"
+    if any(
+        source.get(k)
+        for k in (
+            "ANTIGRAVITY_AGENT",
+            "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_LS_ADDRESS",
+            "AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP",
+        )
+    ):
+        return "antigravity"
+    return ""
+
+
+def detect_installed_cli() -> str:
+    """Return the first locally installed supported CLI binary."""
+    for binary, cli_name in (
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("agy", "antigravity"),
+    ):
+        if shutil.which(binary):
+            return cli_name
+    return "claude"
+
+
+def resolve_default_cli(
+    cfg: dict[str, Any] | None = None,
+    explicit_cli: str = "",
+    *,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Resolve the active CLI consistently across all commands.
+
+    Precedence:
+      1. Explicit `--cli` flag
+      2. `SKILL_WALKER_CLI` environment variable
+      3. Pinned `default_cli` in walker.yaml (claude|codex|antigravity)
+      4. When `default_cli` is `auto` or empty: current host CLI -> `fallback_cli` -> first installed CLI
+    """
+    explicit = (explicit_cli or "").strip().lower()
+    if explicit in VALID_CLIS:
+        return explicit
+
+    source = os.environ if env is None else env
+    env_cli = str(source.get("SKILL_WALKER_CLI", "")).strip().lower()
+    if env_cli in VALID_CLIS:
+        return env_cli
+
+    cfg_map = cfg if isinstance(cfg, dict) else {}
+    configured = str(cfg_map.get("default_cli", "")).strip().lower()
+    if configured in VALID_CLIS:
+        return configured
+
+    host_cli = detect_host_cli(env)
+    if host_cli:
+        return host_cli
+
+    fallback = str(cfg_map.get("fallback_cli", "")).strip().lower()
+    if fallback in VALID_CLIS:
+        return fallback
+
+    return detect_installed_cli()
 
 
 def resolve_home_dir(cli_home: str = "") -> Path:

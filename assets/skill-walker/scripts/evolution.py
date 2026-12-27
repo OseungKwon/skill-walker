@@ -163,7 +163,7 @@ def _latest_radar_pattern() -> tuple[Path | None, str]:
 
 def cmd_radar(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     queries = parse_eval_cases_yaml(workspace.RADAR_QUERIES_PATH)
@@ -276,7 +276,7 @@ def cmd_evolve(args: argparse.Namespace) -> int:
 
     meta = parse_simple_mapping_yaml(meta_path)
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "codex"))
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     champion_path = _resolve_champion_path(asset_dir, meta)
@@ -613,7 +613,7 @@ def cmd_critic(args: argparse.Namespace) -> int:
 
     meta = parse_simple_mapping_yaml(meta_path)
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     champion_path = _resolve_champion_path(asset_dir, meta)

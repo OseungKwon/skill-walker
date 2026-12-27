@@ -56,7 +56,7 @@ def cmd_auto(args: argparse.Namespace) -> int:
         return 1
     meta = parse_simple_mapping_yaml(meta_path)
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     mode = _resolve_gate_mode(meta, getattr(args, "mode", ""), default="fast")
@@ -288,7 +288,7 @@ def _walk_stage(command, args: argparse.Namespace) -> str:
 
 def cmd_walk(args: argparse.Namespace) -> int:
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
-    cli_name = args.cli or str(cfg.get("default_cli", "antigravity"))
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
     effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
     stale_days = args.stale_days or int(cfg.get("stale_days", 14) or 14)

@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+import workspace
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -278,7 +279,7 @@ class Arena:
             return 1
 
         engine = args.engine or str(cfg.get("default_engine", "cli"))
-        cli_name = args.cli or str(cfg.get("default_cli", "claude"))
+        cli_name = workspace.resolve_default_cli(cfg, args.cli)
         model = getattr(args, "model", "") or str(cfg.get("default_model", "")).strip()
         effort = (getattr(args, "effort", "") or "").strip() or str(cfg.get("default_effort", "")).strip()
         provider = args.provider or str(cfg.get("default_provider", "openai:gpt-4.1"))

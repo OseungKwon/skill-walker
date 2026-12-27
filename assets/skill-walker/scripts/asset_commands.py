@@ -126,7 +126,10 @@ def cmd_status(_args: argparse.Namespace) -> int:
     print("skill-walker 상태 — don't sleep. use skill-walker.")
     print(f"  엔진 레포      : {ROOT_DIR}")
     print(f"  개인 데이터 홈 : {workspace.HOME_DIR}")
-    print(f"  기본 CLI       : {cfg.get('default_cli', '미설정')}")
+    raw_cli = str(cfg.get("default_cli") or "auto").strip().lower()
+    resolved_cli = workspace.resolve_default_cli(cfg)
+    cli_label = f"auto → {resolved_cli}" if raw_cli in ("", "auto") else resolved_cli
+    print(f"  기본 CLI       : {cli_label}")
     print(f"  자산           : {len(assets)}개")
     for asset_dir in assets:
         meta = parse_simple_mapping_yaml(asset_dir / "meta.yaml")
@@ -432,14 +435,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
 
 
 def _detect_local_cli() -> str:
-    for binary, cli_name in (
-        ("agy", "antigravity"),
-        ("codex", "codex"),
-        ("claude", "claude"),
-    ):
-        if shutil.which(binary):
-            return cli_name
-    return "antigravity"
+    return workspace.resolve_default_cli({"default_cli": "auto"})
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -472,7 +468,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if src_name == "walker.yaml":
             content = re.sub(
                 r"^default_cli:.*$",
-                f"default_cli: {detected_cli}",
+                "default_cli: auto  # auto (현재 실행 환경 자동 감지) | claude | codex | antigravity",
                 content,
                 count=1,
                 flags=re.MULTILINE,
@@ -481,7 +477,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         created.append(str(dst))
 
     print(f"skill-walker 초기화 완료: {target_home}")
-    print(f"  감지한 CLI : {detected_cli}")
+    print(f"  기본 CLI   : auto (현재 환경 감지: {detected_cli})")
     print(f"  생성       : {len(created)}개")
     for path in created:
         print(f"    + {path}")

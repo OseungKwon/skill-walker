@@ -1,7 +1,8 @@
 # Example skill-walker configuration (copy to ~/.skill-walker/walker.yaml)
 
 default_engine: cli
-default_cli: antigravity
+default_cli: auto  # auto (현재 실행 환경 자동 감지) | claude | codex | antigravity
+fallback_cli: ""   # optional fallback when running outside an agent host (claude|codex|antigravity)
 default_model: ""  # optional override passed to CLI (e.g. gemini-3-flash, gpt-5)
 default_effort: ""  # optional reasoning effort (none|low|medium|high|xhigh|max)
 default_jobs: 8

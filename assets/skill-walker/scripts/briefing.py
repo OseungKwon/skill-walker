@@ -107,7 +107,8 @@ def _build_improvement_report(asset: str, rep: dict[str, Any], cand_id: str) -> 
 
 
 def cmd_improve(args: argparse.Namespace) -> int:
-    cli_name = args.cli or str(parse_simple_mapping_yaml(workspace.CONFIG_PATH).get("default_cli", "antigravity"))
+    cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
+    cli_name = workspace.resolve_default_cli(cfg, args.cli)
     path = workspace.REPORTS_DIR / f"{args.name}-{args.split}-{cli_name}-result.json"
     if not path.is_file():
         print(f"오류: Arena 결과가 없다 ({path}). 먼저 arena를 실행한다.", file=sys.stderr)
@@ -291,7 +292,7 @@ def _detect_schedule_status() -> dict[str, Any]:
         "connected": len(entries) > 0,
         "provider": entries[0]["provider"] if entries else "",
         "entries": entries,
-        "recommended_cron": f"0 9 * * 1-5 python3 {WALKER_PATH} walk --cli antigravity",
+        "recommended_cron": f"0 9 * * 1-5 python3 {WALKER_PATH} walk",
     }
 
 
@@ -548,14 +549,16 @@ def _collect_dashboard_payload(
     schedule = _detect_schedule_status()
     cfg = parse_simple_mapping_yaml(workspace.CONFIG_PATH)
     judge_cfg = cfg.get("judge") if isinstance(cfg.get("judge"), dict) else {}
-    default_cli = str(cfg.get("default_cli") or "antigravity")
+    raw_default_cli = str(cfg.get("default_cli") or "auto").strip().lower()
+    resolved_cli = workspace.resolve_default_cli(cfg)
+    default_cli_display = f"auto → {resolved_cli}" if raw_default_cli in ("", "auto") else resolved_cli
     default_model = str(cfg.get("default_model") or "").strip()
     default_effort = str(cfg.get("default_effort") or "").strip()
     config_summary = {
-        "default_cli": default_cli,
+        "default_cli": default_cli_display,
         "default_model": default_model or "미지정 (CLI 기본)",
         "default_effort": default_effort or "기본",
-        "judge_cli": str(judge_cfg.get("cli") or "").strip() or default_cli,
+        "judge_cli": str(judge_cfg.get("cli") or "").strip() or resolved_cli,
         "judge_model": str(judge_cfg.get("model") or "").strip() or default_model or "생성 모델과 동일",
         "judge_effort": str(judge_cfg.get("effort") or "").strip() or "low",
         "default_jobs": int(cfg.get("default_jobs") or DEFAULT_JOBS),
