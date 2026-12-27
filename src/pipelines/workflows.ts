@@ -179,12 +179,40 @@ export async function cmdAuto(args: {
         ? evaluateFastGate(champRow, best)[0]
         : promotionGate({ status: "PASS", reasons: [] }, best, champRow, "holdout").eligible;
     if (gateOk) {
+      const evidenceFiles: string[] = [];
+      const devSuite = path.join(assetDir, "evals", "dev.yaml");
+      if (isFile(devSuite)) {
+        const devRc = await cmdArena({
+          name: args.name,
+          split: "dev",
+          candidates: bestId,
+          cli: args.cli,
+          backend: args.backend,
+          model,
+          effort,
+        });
+        const devRepPath = path.join(paths.reportsDir, `${args.name}-dev-${cliName}-result.json`);
+        if (devRc === 0 && isFile(devRepPath)) {
+          const devRep = loadJsonState(devRepPath);
+          const evLines = [`# ${bestId} dev Arena output evidence\n`];
+          for (const r of devRep.details ?? []) {
+            let out = String(r.output ?? "").trim();
+            if (out.length > 450) out = `${out.slice(0, 450).trimEnd()}...`;
+            evLines.push(`## ${r.case_id ?? ""} — ${r.score ?? ""} (pass=${r.pass ?? ""})\n${out}\n`);
+          }
+          const evPath = path.join(assetDir, "evidence", bestId, "dev-arena-outputs.md");
+          fs.mkdirSync(path.dirname(evPath), { recursive: true });
+          fs.writeFileSync(evPath, evLines.join("\n"), "utf-8");
+          evidenceFiles.push(evPath);
+        }
+      }
       await cmdVerify({
         name: args.name,
         candidate: bestId,
-        fromArena: true,
-        cli: args.cli,
-        backend: args.backend,
+        evidence: evidenceFiles,
+        fromArena: evidenceFiles.length === 0,
+        cli: resolved.mode === "cli" ? cliName : args.cli,
+        backend: args.backend || resolved.mode,
         model,
         effort,
       });
