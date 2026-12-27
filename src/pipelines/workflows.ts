@@ -24,7 +24,9 @@ import {
 import { resolveBackend, resolveDefaultCli } from "../adapters/detect.js";
 import { DEFAULT_DISCOVER_DIRS, analyzePortfolio } from "../diagnosis/discover.js";
 import { buildImprovementReport, generateBriefingMarkdown } from "../reports/briefing.js";
-import { candidateEntries, cmdArena } from "./arena.js";
+import { candidateEntries, cmdArena, promotionInputs } from "./arena.js";
+import { bundleHashes } from "../core/packages.js";
+import { findLatestHoldoutReport } from "./promotion.js";
 import { discoverDirsFromConfig, holdoutHealth, registerDiscoveredSkills, registeredAssetMetas } from "./assets.js";
 import { cmdEvolve, cmdRadar, latestRadarPattern } from "./evolution.js";
 import { evaluateFastGate, promotionDecision, resolveGateMode } from "./promotion.js";
@@ -149,19 +151,50 @@ export async function cmdAuto(args: {
     if (rc !== 0) return rc;
   }
 
-  const arenaRc = await cmdArena({
-    name: args.name,
-    split: "holdout",
-    cli: args.cli,
-    backend: args.backend,
-    model,
-    effort,
-  });
-  if (arenaRc !== 0) return arenaRc;
+  const repTag = resolved.mode === "host" ? "host" : cliName;
+  const repPath = findLatestHoldoutReport(args.name) ?? path.join(paths.reportsDir, `${args.name}-holdout-${repTag}-result.json`);
 
-  const repPath = path.join(paths.reportsDir, `${args.name}-holdout-${cliName}-result.json`);
-  if (!isFile(repPath)) return 0;
-  const rep = loadJsonState(repPath);
+  let reused = false;
+  if (args.skipEvolve && isFile(repPath)) {
+    const existing = loadJsonState(repPath);
+    const suite = path.join(assetDir, "evals", "holdout.yaml");
+    const champion = resolveChampionPath(assetDir, meta);
+    const ev = existing.evaluation ?? {};
+    if (
+      existing.asset === args.name &&
+      existing.split === "holdout" &&
+      !existing.run_meta?.error_count &&
+      ev.promotion_inputs &&
+      !ev.inputs_changed &&
+      isFile(suite) &&
+      champion &&
+      JSON.stringify(ev.promotion_inputs) === JSON.stringify(promotionInputs(assetDir, suite))
+    ) {
+      const cands = candidateEntries(assetDir);
+      const expectedBundles: Record<string, Record<string, string>> = { champion: bundleHashes(champion) };
+      for (const [cid, p] of Object.entries(cands)) expectedBundles[cid] = bundleHashes(p);
+      if (JSON.stringify(ev.bundles) === JSON.stringify(expectedBundles)) {
+        reused = true;
+        console.log("  Reusing latest holdout scores with current verification evidence.");
+      }
+    }
+  }
+
+  if (!reused) {
+    const arenaRc = await cmdArena({
+      name: args.name,
+      split: "holdout",
+      cli: args.cli,
+      backend: args.backend,
+      model,
+      effort,
+    });
+    if (arenaRc !== 0) return arenaRc;
+  }
+
+  const finalRepPath = findLatestHoldoutReport(args.name) ?? path.join(paths.reportsDir, `${args.name}-holdout-${repTag}-result.json`);
+  if (!isFile(finalRepPath)) return 0;
+  const rep = loadJsonState(finalRepPath);
   const summaries: Array<Record<string, any>> = rep.summaries ?? [];
   const champRow = summaries.find((s) => s.id === "champion") ?? null;
   const challengers = summaries.filter((s) => String(s.id ?? "").startsWith("challenger_"));

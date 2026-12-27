@@ -10,6 +10,8 @@ import path from "node:path";
 import { isFile, loadJsonState, paths, writeJsonAtomically } from "../core/workspace.js";
 import { estimateUsageFromChars } from "./cli-adapter.js";
 
+export type HostJobKind = "arena" | "evolve" | "critic" | "radar" | "verify";
+
 export interface HostJobItem {
   item_id: string;
   candidate: string;
@@ -17,6 +19,9 @@ export interface HostJobItem {
   prompt: string;
   status: "pending" | "completed" | "error";
   output?: string;
+  score?: number;
+  pass?: boolean;
+  reason?: string;
   elapsed_sec?: number;
   usage?: Record<string, any>;
   error?: string;
@@ -24,6 +29,7 @@ export interface HostJobItem {
 
 export interface HostJobManifest {
   schema_version: 1;
+  kind: HostJobKind;
   job_id: string;
   asset: string;
   split: string;
@@ -34,14 +40,17 @@ export interface HostJobManifest {
 }
 
 export function createHostJob(params: {
+  kind?: HostJobKind;
   asset: string;
   split: string;
   hostAgent: string;
   items: Array<{ item_id: string; candidate: string; case_id: string; prompt: string }>;
 }): HostJobManifest {
-  const jobId = `${params.asset}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
+  const kind = params.kind ?? "arena";
+  const jobId = `${params.asset || kind}-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`;
   const manifest: HostJobManifest = {
     schema_version: 1,
+    kind,
     job_id: jobId,
     asset: params.asset,
     split: params.split,
@@ -63,14 +72,22 @@ export function loadHostJob(jobId: string): HostJobManifest | null {
   if (!isFile(jobPath)) return null;
   const data = loadJsonState(jobPath);
   if (!data || data.schema_version !== 1 || !Array.isArray(data.items)) return null;
-  return data as HostJobManifest;
+  return { kind: "arena", ...data } as HostJobManifest;
 }
 
 export function submitHostJobItem(
   jobId: string,
   itemId: string,
   output: string,
-  options: { elapsedSec?: number; inputTokens?: number; outputTokens?: number; error?: string } = {},
+  options: {
+    elapsedSec?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    score?: number;
+    pass?: boolean;
+    reason?: string;
+    error?: string;
+  } = {},
 ): HostJobManifest {
   const job = loadHostJob(jobId);
   if (!job) throw new Error(`Host job not found: ${jobId}`);
@@ -84,6 +101,17 @@ export function submitHostJobItem(
     item.status = "completed";
     item.output = output;
     item.elapsed_sec = options.elapsedSec ?? 1.0;
+    if (typeof options.score === "number" && Number.isFinite(options.score)) {
+      item.score = Math.max(0, Math.min(100, options.score));
+    }
+    if (typeof options.pass === "boolean") {
+      item.pass = options.pass;
+    } else if (typeof item.score === "number") {
+      item.pass = item.score >= 70;
+    }
+    if (options.reason) {
+      item.reason = options.reason;
+    }
     item.usage =
       typeof options.inputTokens === "number" && typeof options.outputTokens === "number"
         ? {

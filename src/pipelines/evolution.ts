@@ -15,7 +15,9 @@ import {
   resolveChampionPath,
 } from "../core/workspace.js";
 import { resolveBackend, resolveDefaultCli } from "../adapters/detect.js";
+import { createHostJob } from "../adapters/host-adapter.js";
 import { runModelPrompt } from "../adapters/runner.js";
+import { cmdArena } from "./arena.js";
 
 export function latestRadarPattern(): [string | null, string] {
   if (!isDir(paths.radarPatternsDir)) return [null, ""];
@@ -35,6 +37,7 @@ export async function cmdEvolve(args: {
   backend?: string;
   model?: string;
   effort?: string;
+  runArena?: boolean;
   archiveExisting?: boolean;
   dryRun?: boolean;
 }): Promise<number> {
@@ -79,6 +82,39 @@ export async function cmdEvolve(args: {
   fs.mkdirSync(candDir, { recursive: true });
   const devSnippet = JSON.stringify(devCases.slice(0, 10), null, 2);
 
+  const buildTrackPrompt = (track: string) => {
+    const goal =
+      track === "a"
+        ? "Track A (Incremental Diet): trim redundant prose, keep sharp trigger boundaries, preserve all required behaviors."
+        : "Track B (Code-First Redesign): move deterministic logic (validation, parsing, formatting) into scripts/ and keep SKILL.md minimal.";
+    return (
+      `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).\n` +
+      `Goal: ${goal}\n` +
+      `Respond with RAW JSON ONLY matching:\n` +
+      `{"schema_version": 1, "files": {"SKILL.md": "...", "scripts/helper.mjs": "... (optional)"}}\n\n` +
+      `## Current Champion\n${championText}\n\n` +
+      `## Dev Examples (holdout is strictly excluded)\n${devSnippet}\n\n` +
+      (contractCtx ? `## Behavior Contract\n${contractCtx}\n` : "")
+    );
+  };
+
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "evolve",
+      asset: args.name,
+      split: "dev",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: tracks.map((track) => {
+        const candId = track === "a" ? "challenger_a" : "challenger_b";
+        return { item_id: candId, candidate: candId, case_id: `track_${track}`, prompt: buildTrackPrompt(track) };
+      }),
+    });
+    console.log(`\n[host-mode] Created host-agent evolve job: ${manifest.job_id}`);
+    console.log(`  Manifest : ${path.join(paths.jobsDir, `${manifest.job_id}.json`)}`);
+    console.log(`  Next     : Submit each candidate with 'walker job submit ${manifest.job_id} --item <challenger_a|challenger_b> --output-file <path>' then 'walker job finalize ${manifest.job_id}'`);
+    return 0;
+  }
+
   for (const track of tracks) {
     const candId = track === "a" ? "challenger_a" : "challenger_b";
     if (args.archiveExisting) {
@@ -90,20 +126,7 @@ export async function cmdEvolve(args: {
       }
     }
 
-    const goal =
-      track === "a"
-        ? "Track A (Incremental Diet): trim redundant prose, keep sharp trigger boundaries, preserve all required behaviors."
-        : "Track B (Code-First Redesign): move deterministic logic (validation, parsing, formatting) into scripts/ and keep SKILL.md minimal.";
-
-    const prompt =
-      `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).\n` +
-      `Goal: ${goal}\n` +
-      `Respond with RAW JSON ONLY matching:\n` +
-      `{"schema_version": 1, "files": {"SKILL.md": "...", "scripts/helper.mjs": "... (optional)"}}\n\n` +
-      `## Current Champion\n${championText}\n\n` +
-      `## Dev Examples (holdout is strictly excluded)\n${devSnippet}\n\n` +
-      (contractCtx ? `## Behavior Contract\n${contractCtx}\n` : "");
-
+    const prompt = buildTrackPrompt(track);
     console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
     const { result } = await runModelPrompt(cfg, {
       backend: args.backend,
@@ -130,6 +153,17 @@ export async function cmdEvolve(args: {
       fs.writeFileSync(mdOut, raw + "\n", "utf-8");
       console.log(`  Wrote candidate markdown: ${mdOut}`);
     }
+  }
+
+  if (args.runArena) {
+    return await cmdArena({
+      name: args.name,
+      split: "holdout",
+      cli: args.cli,
+      backend: args.backend,
+      model,
+      effort,
+    });
   }
   return 0;
 }
@@ -167,6 +201,18 @@ export async function cmdCritic(args: {
     "You are a ruthless AI harness critic applying the Great Sleep principle.\n" +
     "Critique this skill: what parts are obsolete on modern frontier models, what should be deleted, and what deterministic logic should move to scripts/?\n\n" +
     `## Skill (${args.name})\n${championText}\n`;
+
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "critic",
+      asset: args.name,
+      split: "dev",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: [{ item_id: "critic", candidate: "champion", case_id: "critic", prompt }],
+    });
+    console.log(`[host-mode] Created host-agent critic job: ${manifest.job_id}`);
+    return 0;
+  }
 
   const { result } = await runModelPrompt(cfg, {
     backend: args.backend,
@@ -206,6 +252,18 @@ export async function cmdRadar(args: {
   const prompt =
     `Summarize concise, actionable 2026 best practices for: ${topic}.\n` +
     "Focus on what prompt patterns modern models no longer need, and what deterministic guardrails still matter.\n";
+
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "radar",
+      asset: "radar",
+      split: "radar",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: [{ item_id: "radar", candidate: "radar", case_id: "radar", prompt }],
+    });
+    console.log(`[host-mode] Created host-agent radar job: ${manifest.job_id}`);
+    return 0;
+  }
 
   const { result } = await runModelPrompt(cfg, {
     backend: args.backend,

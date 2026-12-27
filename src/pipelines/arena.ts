@@ -178,6 +178,25 @@ export function summarizeArenaResults(
 }
 
 export async function cmdArena(args: ArenaArgs): Promise<number> {
+  // Support comma-separated --models matrix (e.g. claude:default@low,codex:default@medium)
+  if (args.models && args.models.trim()) {
+    const targets = args.models.split(",").map((t) => t.trim()).filter(Boolean);
+    let rc = 0;
+    for (const target of targets) {
+      const [cliAndModel, eff = ""] = target.split("@");
+      const [targetCli, targetModel = ""] = cliAndModel.split(":");
+      const subRc = await cmdArena({
+        ...args,
+        models: "",
+        cli: targetCli || args.cli,
+        model: targetModel === "default" ? "" : targetModel || args.model,
+        effort: eff || args.effort,
+      });
+      if (subRc !== 0) rc = subRc;
+    }
+    return rc;
+  }
+
   const assetDir = path.join(paths.assetsDir, args.name);
   if (!isDir(assetDir)) {
     console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);

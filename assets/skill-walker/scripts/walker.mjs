@@ -9237,9 +9237,11 @@ ${opts.prompt}`;
 
 // src/adapters/host-adapter.ts
 function createHostJob(params) {
-  const jobId = `${params.asset}-${Date.now()}-${crypto6.randomBytes(3).toString("hex")}`;
+  const kind = params.kind ?? "arena";
+  const jobId = `${params.asset || kind}-${Date.now()}-${crypto6.randomBytes(3).toString("hex")}`;
   const manifest = {
     schema_version: 1,
+    kind,
     job_id: jobId,
     asset: params.asset,
     split: params.split,
@@ -9260,7 +9262,7 @@ function loadHostJob(jobId) {
   if (!isFile(jobPath)) return null;
   const data = loadJsonState(jobPath);
   if (!data || data.schema_version !== 1 || !Array.isArray(data.items)) return null;
-  return data;
+  return { kind: "arena", ...data };
 }
 function submitHostJobItem(jobId, itemId, output, options = {}) {
   const job = loadHostJob(jobId);
@@ -9274,6 +9276,17 @@ function submitHostJobItem(jobId, itemId, output, options = {}) {
     item.status = "completed";
     item.output = output;
     item.elapsed_sec = options.elapsedSec ?? 1;
+    if (typeof options.score === "number" && Number.isFinite(options.score)) {
+      item.score = Math.max(0, Math.min(100, options.score));
+    }
+    if (typeof options.pass === "boolean") {
+      item.pass = options.pass;
+    } else if (typeof item.score === "number") {
+      item.pass = item.score >= 70;
+    }
+    if (options.reason) {
+      item.reason = options.reason;
+    }
     item.usage = typeof options.inputTokens === "number" && typeof options.outputTokens === "number" ? {
       input_tokens: options.inputTokens,
       cached_tokens: 0,
@@ -9662,6 +9675,23 @@ function summarizeArenaResults(details, candidateMeta) {
   return summaries;
 }
 async function cmdArena(args) {
+  if (args.models && args.models.trim()) {
+    const targets = args.models.split(",").map((t) => t.trim()).filter(Boolean);
+    let rc = 0;
+    for (const target of targets) {
+      const [cliAndModel, eff = ""] = target.split("@");
+      const [targetCli, targetModel = ""] = cliAndModel.split(":");
+      const subRc = await cmdArena({
+        ...args,
+        models: "",
+        cli: targetCli || args.cli,
+        model: targetModel === "default" ? "" : targetModel || args.model,
+        effort: eff || args.effort
+      });
+      if (subRc !== 0) rc = subRc;
+    }
+    return rc;
+  }
   const assetDir = path8.join(paths.assetsDir, args.name);
   if (!isDir(assetDir)) {
     console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);
@@ -11097,6 +11127,18 @@ function cmdPromote(args) {
     console.log(`Back up and apply: ${WALKER_CMD} promote ${args.name} ${candId}${modeFlag} --apply`);
     return 0;
   }
+  if (applyAllowed) {
+    const currentReport = findLatestHoldoutReport(args.name);
+    const currentCheck = checkContract(assetDir, candPath, championPath);
+    if (currentReport !== latestReport || JSON.stringify(currentReport ? loadJsonState(currentReport) : {}) !== JSON.stringify(rep) || JSON.stringify(currentCheck) !== JSON.stringify(contractCheck)) {
+      applyAllowed = false;
+      gateReason = "Inputs or evidence changed during preview; rerun promote";
+    } else {
+      const [ok, reason] = promotionDecision(rep, assetDir, championPath, candPath, candId, mode, currentCheck);
+      applyAllowed = ok;
+      gateReason = reason;
+    }
+  }
   if (!applyAllowed) {
     console.error(`
 [blocked] Promotion denied: ${gateReason}`);
@@ -11562,18 +11604,9 @@ async function cmdEvolve(args) {
   const candDir = path12.join(assetDir, "candidates");
   fs12.mkdirSync(candDir, { recursive: true });
   const devSnippet = JSON.stringify(devCases.slice(0, 10), null, 2);
-  for (const track of tracks) {
-    const candId = track === "a" ? "challenger_a" : "challenger_b";
-    if (args.archiveExisting) {
-      const prevDir = path12.join(candDir, candId);
-      if (fs12.existsSync(prevDir)) {
-        const archive = path12.join(candDir, "_archive", `${candId}-${Date.now()}`);
-        fs12.mkdirSync(path12.dirname(archive), { recursive: true });
-        fs12.renameSync(prevDir, archive);
-      }
-    }
+  const buildTrackPrompt = (track) => {
     const goal = track === "a" ? "Track A (Incremental Diet): trim redundant prose, keep sharp trigger boundaries, preserve all required behaviors." : "Track B (Code-First Redesign): move deterministic logic (validation, parsing, formatting) into scripts/ and keep SKILL.md minimal.";
-    const prompt = `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).
+    return `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).
 Goal: ${goal}
 Respond with RAW JSON ONLY matching:
 {"schema_version": 1, "files": {"SKILL.md": "...", "scripts/helper.mjs": "... (optional)"}}
@@ -11587,6 +11620,35 @@ ${devSnippet}
 ` + (contractCtx ? `## Behavior Contract
 ${contractCtx}
 ` : "");
+  };
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "evolve",
+      asset: args.name,
+      split: "dev",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: tracks.map((track) => {
+        const candId = track === "a" ? "challenger_a" : "challenger_b";
+        return { item_id: candId, candidate: candId, case_id: `track_${track}`, prompt: buildTrackPrompt(track) };
+      })
+    });
+    console.log(`
+[host-mode] Created host-agent evolve job: ${manifest.job_id}`);
+    console.log(`  Manifest : ${path12.join(paths.jobsDir, `${manifest.job_id}.json`)}`);
+    console.log(`  Next     : Submit each candidate with 'walker job submit ${manifest.job_id} --item <challenger_a|challenger_b> --output-file <path>' then 'walker job finalize ${manifest.job_id}'`);
+    return 0;
+  }
+  for (const track of tracks) {
+    const candId = track === "a" ? "challenger_a" : "challenger_b";
+    if (args.archiveExisting) {
+      const prevDir = path12.join(candDir, candId);
+      if (fs12.existsSync(prevDir)) {
+        const archive = path12.join(candDir, "_archive", `${candId}-${Date.now()}`);
+        fs12.mkdirSync(path12.dirname(archive), { recursive: true });
+        fs12.renameSync(prevDir, archive);
+      }
+    }
+    const prompt = buildTrackPrompt(track);
     console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
     const { result } = await runModelPrompt(cfg, {
       backend: args.backend,
@@ -11612,6 +11674,16 @@ ${contractCtx}
       fs12.writeFileSync(mdOut, raw + "\n", "utf-8");
       console.log(`  Wrote candidate markdown: ${mdOut}`);
     }
+  }
+  if (args.runArena) {
+    return await cmdArena({
+      name: args.name,
+      split: "holdout",
+      cli: args.cli,
+      backend: args.backend,
+      model,
+      effort
+    });
   }
   return 0;
 }
@@ -11641,6 +11713,17 @@ Critique this skill: what parts are obsolete on modern frontier models, what sho
 ## Skill (${args.name})
 ${championText}
 `;
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "critic",
+      asset: args.name,
+      split: "dev",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: [{ item_id: "critic", candidate: "champion", case_id: "critic", prompt }]
+    });
+    console.log(`[host-mode] Created host-agent critic job: ${manifest.job_id}`);
+    return 0;
+  }
   const { result } = await runModelPrompt(cfg, {
     backend: args.backend,
     cli: args.cli,
@@ -11669,6 +11752,17 @@ async function cmdRadar(args) {
   const prompt = `Summarize concise, actionable 2026 best practices for: ${topic}.
 Focus on what prompt patterns modern models no longer need, and what deterministic guardrails still matter.
 `;
+  if (resolved.mode === "host") {
+    const manifest = createHostJob({
+      kind: "radar",
+      asset: "radar",
+      split: "radar",
+      hostAgent: resolved.hostAgent ?? "host-agent",
+      items: [{ item_id: "radar", candidate: "radar", case_id: "radar", prompt }]
+    });
+    console.log(`[host-mode] Created host-agent radar job: ${manifest.job_id}`);
+    return 0;
+  }
   const { result } = await runModelPrompt(cfg, {
     backend: args.backend,
     cli: args.cli,
@@ -12124,10 +12218,10 @@ function cmdJob(args) {
       return 0;
     }
     printTable(
-      ["Job ID", "Asset", "Split", "Host", "Progress", "Status"],
+      ["Job ID", "Kind", "Asset", "Split", "Host", "Progress", "Status"],
       jobs.map((j) => {
         const done = j.items.filter((i) => i.status !== "pending").length;
-        return [j.job_id, j.asset, j.split, j.host_agent, `${done}/${j.items.length}`, j.status];
+        return [j.job_id, j.kind, j.asset || "-", j.split || "-", j.host_agent, `${done}/${j.items.length}`, j.status];
       })
     );
     return 0;
@@ -12138,7 +12232,12 @@ function cmdJob(args) {
       return 1;
     }
     const text = args.outputFile ? fs14.readFileSync(expandHome(args.outputFile), "utf-8") : args.output ?? "";
-    const updated = submitHostJobItem(args.jobId, args.item, text);
+    const passVal = args.pass === "true" ? true : args.pass === "false" ? false : void 0;
+    const updated = submitHostJobItem(args.jobId, args.item, text, {
+      score: typeof args.score === "number" && Number.isFinite(args.score) ? args.score : void 0,
+      pass: passVal,
+      reason: args.reason || void 0
+    });
     const done = updated.items.filter((i) => i.status !== "pending").length;
     console.log(`Submitted ${args.item} (${done}/${updated.items.length}, status=${updated.status})`);
     return 0;
@@ -12161,6 +12260,121 @@ function cmdJob(args) {
     if (pending.length > 0) {
       console.error(`Error: ${pending.length} item(s) still pending in job ${job.job_id}`);
       return 2;
+    }
+    if (job.kind === "evolve") {
+      const assetDir2 = path14.join(paths.assetsDir, job.asset);
+      const candDir = path14.join(assetDir2, "candidates");
+      fs14.mkdirSync(candDir, { recursive: true });
+      for (const item of job.items) {
+        let raw = String(item.output ?? "").trim();
+        if (raw.startsWith("```")) raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+        const targetDir = path14.join(candDir, item.candidate);
+        if (fs14.existsSync(targetDir)) fs14.rmSync(targetDir, { recursive: true, force: true });
+        try {
+          const written = writeGeneratedBundle(raw, targetDir);
+          console.log(`  Wrote bundle: ${written}`);
+        } catch {
+          const mdOut = path14.join(candDir, `${item.candidate}.md`);
+          fs14.writeFileSync(mdOut, raw + "\n", "utf-8");
+          console.log(`  Wrote candidate markdown: ${mdOut}`);
+        }
+      }
+      console.log(`Finalized host evolve job ${job.job_id} (${job.items.length} candidate(s)).`);
+      return 0;
+    }
+    if (job.kind === "critic" || job.kind === "radar") {
+      const text = job.items.map((i) => String(i.output ?? "")).join("\n\n");
+      const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+      const outPath = job.kind === "critic" ? path14.join(paths.reportsDir, `${job.asset}-critic-${today}.md`) : path14.join(paths.radarPatternsDir, `${today}.md`);
+      fs14.mkdirSync(path14.dirname(outPath), { recursive: true });
+      fs14.writeFileSync(outPath, text + "\n", "utf-8");
+      console.log(`Finalized host ${job.kind} job ${job.job_id}: ${outPath}`);
+      return 0;
+    }
+    const assetDir = path14.join(paths.assetsDir, job.asset);
+    if (isDir(assetDir)) {
+      const meta = parseYamlMapping(path14.join(assetDir, "meta.yaml"));
+      const championPath = resolveChampionPath(assetDir, meta);
+      const suitePath = path14.join(assetDir, "evals", `${job.split}.yaml`);
+      const budget = Budget.fromMeta(meta);
+      const allCands = {
+        champion: championPath,
+        bare: null,
+        ...candidateEntries(assetDir)
+      };
+      const candidateMeta = {};
+      const bundles = {};
+      for (const [cid, cPath] of Object.entries(allCands)) {
+        if (cPath && isFile(cPath)) {
+          candidateMeta[cid] = { chars: fs14.readFileSync(cPath, "utf-8").length, budgetLimits: budget.toLimits() };
+          bundles[cid] = bundleHashes(cPath);
+        } else {
+          candidateMeta[cid] = { chars: 0, budgetLimits: budget.toLimits() };
+        }
+      }
+      const details = job.items.map((item) => {
+        const score = typeof item.score === "number" ? item.score : 100;
+        const pass = typeof item.pass === "boolean" ? item.pass : !item.error && score >= 70;
+        const usage = item.usage ?? {};
+        return {
+          candidate: item.candidate,
+          case_id: item.case_id,
+          score,
+          pass: !item.error && pass,
+          reason: item.reason ?? (item.error || "Evaluated via host-agent delegation"),
+          error: item.error,
+          output: item.output ?? "",
+          latency_sec: item.elapsed_sec ?? 1,
+          cost_usd: 0,
+          usage,
+          artifacts: {},
+          budget_check: budget.check(usage, item.elapsed_sec ?? 1, item.output ?? "")
+        };
+      });
+      const summaries = summarizeArenaResults(details, candidateMeta);
+      const byId = new Map(summaries.map((s) => [s.id, s]));
+      const champSum = byId.get("champion") ?? null;
+      const bareSum = byId.get("bare") ?? null;
+      const bv = bareVerdict(champSum?.avg_score, bareSum?.avg_score);
+      const promotionGates = {};
+      if (championPath) {
+        for (const [cid, cPath] of Object.entries(allCands)) {
+          if (!cid.startsWith("challenger_") || !cPath) continue;
+          const cCheck = checkContract(assetDir, cPath, championPath);
+          promotionGates[cid] = promotionGate(cCheck, byId.get(cid) ?? null, champSum, job.split);
+        }
+      }
+      const runId = historyId();
+      const report = {
+        run_id: runId,
+        generated_at: (/* @__PURE__ */ new Date()).toISOString(),
+        asset: job.asset,
+        split: job.split,
+        engine: "host",
+        cli: "host",
+        model: job.host_agent,
+        effort: "",
+        verdict: bv.badge,
+        bare_delta: bv.delta,
+        promotion: Object.entries(promotionGates).filter(([, g]) => g.eligible).map(([id]) => id).join(", ") || "Keep Champion",
+        summaries,
+        details,
+        promotion_gates: promotionGates,
+        run_meta: { error_count: details.filter((d) => Boolean(d.error)).length, backend: "host", job_id: job.job_id },
+        evaluation: {
+          promotion_inputs: isFile(suitePath) ? promotionInputs(assetDir, suitePath) : {},
+          inputs_changed: false,
+          bundles
+        }
+      };
+      fs14.mkdirSync(paths.reportsDir, { recursive: true });
+      const resultPath = path14.join(paths.reportsDir, `${job.asset}-${job.split}-host-result.json`);
+      writeJsonAtomically(resultPath, report);
+      writeHistory("arena", runId, dashboardReport(report));
+      args.onRefresh?.();
+      console.log(`Finalized host job ${job.job_id} (${job.items.length} completed item(s)) -> ${resultPath}`);
+      console.log(`Verdict: ${bv.badge}`);
+      return 0;
     }
     console.log(`Finalized host job ${job.job_id} (${job.items.length} completed item(s)).`);
     return 0;
@@ -12444,18 +12658,38 @@ async function cmdAuto(args) {
     });
     if (rc !== 0) return rc;
   }
-  const arenaRc = await cmdArena({
-    name: args.name,
-    split: "holdout",
-    cli: args.cli,
-    backend: args.backend,
-    model,
-    effort
-  });
-  if (arenaRc !== 0) return arenaRc;
-  const repPath = path16.join(paths.reportsDir, `${args.name}-holdout-${cliName}-result.json`);
-  if (!isFile(repPath)) return 0;
-  const rep = loadJsonState(repPath);
+  const repTag = resolved.mode === "host" ? "host" : cliName;
+  const repPath = findLatestHoldoutReport(args.name) ?? path16.join(paths.reportsDir, `${args.name}-holdout-${repTag}-result.json`);
+  let reused = false;
+  if (args.skipEvolve && isFile(repPath)) {
+    const existing = loadJsonState(repPath);
+    const suite = path16.join(assetDir, "evals", "holdout.yaml");
+    const champion2 = resolveChampionPath(assetDir, meta);
+    const ev = existing.evaluation ?? {};
+    if (existing.asset === args.name && existing.split === "holdout" && !existing.run_meta?.error_count && ev.promotion_inputs && !ev.inputs_changed && isFile(suite) && champion2 && JSON.stringify(ev.promotion_inputs) === JSON.stringify(promotionInputs(assetDir, suite))) {
+      const cands = candidateEntries(assetDir);
+      const expectedBundles = { champion: bundleHashes(champion2) };
+      for (const [cid, p] of Object.entries(cands)) expectedBundles[cid] = bundleHashes(p);
+      if (JSON.stringify(ev.bundles) === JSON.stringify(expectedBundles)) {
+        reused = true;
+        console.log("  Reusing latest holdout scores with current verification evidence.");
+      }
+    }
+  }
+  if (!reused) {
+    const arenaRc = await cmdArena({
+      name: args.name,
+      split: "holdout",
+      cli: args.cli,
+      backend: args.backend,
+      model,
+      effort
+    });
+    if (arenaRc !== 0) return arenaRc;
+  }
+  const finalRepPath = findLatestHoldoutReport(args.name) ?? path16.join(paths.reportsDir, `${args.name}-holdout-${repTag}-result.json`);
+  if (!isFile(finalRepPath)) return 0;
+  const rep = loadJsonState(finalRepPath);
   const summaries = rep.summaries ?? [];
   const champRow = summaries.find((s) => s.id === "champion") ?? null;
   const challengers = summaries.filter((s) => String(s.id ?? "").startsWith("challenger_"));
@@ -12882,6 +13116,7 @@ async function main(argv = process.argv.slice(2)) {
           backend: { type: "string" },
           model: { type: "string" },
           effort: { type: "string" },
+          "run-arena": { type: "boolean" },
           "archive-existing": { type: "boolean" },
           "dry-run": { type: "boolean" }
         });
@@ -12896,6 +13131,7 @@ async function main(argv = process.argv.slice(2)) {
           backend: String(values.backend ?? ""),
           model: String(values.model ?? ""),
           effort: String(values.effort ?? ""),
+          runArena: Boolean(values["run-arena"]),
           archiveExisting: Boolean(values["archive-existing"]),
           dryRun: Boolean(values["dry-run"])
         });
@@ -13035,14 +13271,21 @@ async function main(argv = process.argv.slice(2)) {
         const { values, positionals } = parse({
           item: { type: "string" },
           output: { type: "string" },
-          "output-file": { type: "string" }
+          "output-file": { type: "string" },
+          score: { type: "string" },
+          pass: { type: "string" },
+          reason: { type: "string" }
         });
         return cmdJob({
           action: positionals[0] ?? "list",
           jobId: positionals[1] ?? "",
           item: String(values.item ?? ""),
           output: String(values.output ?? ""),
-          outputFile: String(values["output-file"] ?? "")
+          outputFile: String(values["output-file"] ?? ""),
+          score: values.score !== void 0 ? Number(values.score) : void 0,
+          pass: values.pass !== void 0 ? String(values.pass) : void 0,
+          reason: String(values.reason ?? ""),
+          onRefresh: () => generateBriefingMarkdown()
         });
       }
       default:

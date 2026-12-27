@@ -204,13 +204,15 @@ test("host-agent delegation mode creates job manifest without terminal CLI and a
     const earlyFin = runWalker(["--home", tmpHome, "job", "finalize", jobId]);
     assert.equal(earlyFin.status, 2);
 
-    // Submit all items
+    // Submit all items with explicit scores
     for (const item of job.items) {
       const sub = runWalker([
         "--home", tmpHome,
         "job", "submit", jobId,
         "--item", item.item_id,
         "--output", "hello",
+        "--score", item.candidate === "champion" ? "90" : "70",
+        "--pass", "true",
       ]);
       assert.equal(sub.status, 0, sub.stderr);
     }
@@ -218,6 +220,27 @@ test("host-agent delegation mode creates job manifest without terminal CLI and a
     const fin = runWalker(["--home", tmpHome, "job", "finalize", jobId]);
     assert.equal(fin.status, 0, fin.stderr);
     assert.match(fin.stdout, /Finalized host job/);
+    const reportPath = path.join(tmpHome, "reports", "host-test-holdout-host-result.json");
+    assert.ok(fs.existsSync(reportPath), "finalize should write Arena host result JSON");
+    const saved = JSON.parse(fs.readFileSync(reportPath, "utf-8"));
+    assert.equal(saved.engine, "host");
+    assert.equal(saved.bare_delta, 20);
+
+    // Host evolve job -> submit -> finalize writes challenger_a bundle
+    const ev = runWalker(["--home", tmpHome, "evolve", "host-test", "--tracks", "a", "--backend", "host"]);
+    assert.equal(ev.status, 0, ev.stderr);
+    const em = /Created host-agent evolve job:\s*(\S+)/.exec(ev.stdout);
+    assert.ok(em, "evolve job id should be printed");
+    const evSub = runWalker([
+      "--home", tmpHome,
+      "job", "submit", em[1],
+      "--item", "challenger_a",
+      "--output", JSON.stringify({ schema_version: 1, files: { "SKILL.md": "# host-test\nSlim v2\n" } }),
+    ]);
+    assert.equal(evSub.status, 0, evSub.stderr);
+    const evFin = runWalker(["--home", tmpHome, "job", "finalize", em[1]]);
+    assert.equal(evFin.status, 0, evFin.stderr);
+    assert.ok(fs.existsSync(path.join(tmpHome, "assets", "host-test", "candidates", "challenger_a", "SKILL.md")));
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

@@ -276,6 +276,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           backend: { type: "string" },
           model: { type: "string" },
           effort: { type: "string" },
+          "run-arena": { type: "boolean" },
           "archive-existing": { type: "boolean" },
           "dry-run": { type: "boolean" },
         });
@@ -290,6 +291,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           backend: String(values.backend ?? ""),
           model: String(values.model ?? ""),
           effort: String(values.effort ?? ""),
+          runArena: Boolean(values["run-arena"]),
           archiveExisting: Boolean(values["archive-existing"]),
           dryRun: Boolean(values["dry-run"]),
         });
@@ -437,6 +439,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           item: { type: "string" },
           output: { type: "string" },
           "output-file": { type: "string" },
+          score: { type: "string" },
+          pass: { type: "string" },
+          reason: { type: "string" },
         });
         return cmdJob({
           action: positionals[0] ?? "list",
@@ -444,6 +449,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           item: String(values.item ?? ""),
           output: String(values.output ?? ""),
           outputFile: String(values["output-file"] ?? ""),
+          score: values.score !== undefined ? Number(values.score) : undefined,
+          pass: values.pass !== undefined ? String(values.pass) : undefined,
+          reason: String(values.reason ?? ""),
+          onRefresh: () => generateBriefingMarkdown(),
         });
       }
 

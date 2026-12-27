@@ -3,6 +3,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { Budget } from "../core/budgets.js";
 import {
   ContractError,
   buildVerificationRecord,
@@ -11,11 +12,15 @@ import {
   gatesMarkdown,
   loadContract,
   parseReviewerJson,
+  promotionGate,
   stageEvidenceFiles,
 } from "../core/contracts.js";
+import { bundleHashes, writeGeneratedBundle } from "../core/packages.js";
 import { TraceError, extractCaseHeuristic, loadTraceText, parseTraceExtractorJson } from "../core/traces.js";
 import {
+  dashboardReport,
   expandHome,
+  historyId,
   isDir,
   isFile,
   loadJsonState,
@@ -24,11 +29,14 @@ import {
   paths,
   printTable,
   resolveChampionPath,
+  writeHistory,
+  writeJsonAtomically,
   yamlQuote,
 } from "../core/workspace.js";
 import { listHostJobs, loadHostJob, submitHostJobItem } from "../adapters/host-adapter.js";
 import { runModelPrompt } from "../adapters/runner.js";
-import { candidateEntries } from "./arena.js";
+import { bareVerdict } from "../diagnosis/sleep-model.js";
+import { candidateEntries, promotionInputs, summarizeArenaResults } from "./arena.js";
 import { findLatestHoldoutReport } from "./promotion.js";
 
 function collectArenaArtifactPaths(assetName: string, candidateId: string): string[] {
@@ -363,6 +371,10 @@ export function cmdJob(args: {
   item?: string;
   output?: string;
   outputFile?: string;
+  score?: number;
+  pass?: string;
+  reason?: string;
+  onRefresh?: () => void;
 }): number {
   if (args.action === "list") {
     const jobs = listHostJobs();
@@ -371,10 +383,10 @@ export function cmdJob(args: {
       return 0;
     }
     printTable(
-      ["Job ID", "Asset", "Split", "Host", "Progress", "Status"],
+      ["Job ID", "Kind", "Asset", "Split", "Host", "Progress", "Status"],
       jobs.map((j) => {
         const done = j.items.filter((i) => i.status !== "pending").length;
-        return [j.job_id, j.asset, j.split, j.host_agent, `${done}/${j.items.length}`, j.status];
+        return [j.job_id, j.kind, j.asset || "-", j.split || "-", j.host_agent, `${done}/${j.items.length}`, j.status];
       }),
     );
     return 0;
@@ -386,7 +398,13 @@ export function cmdJob(args: {
       return 1;
     }
     const text = args.outputFile ? fs.readFileSync(expandHome(args.outputFile), "utf-8") : (args.output ?? "");
-    const updated = submitHostJobItem(args.jobId, args.item, text);
+    const passVal =
+      args.pass === "true" ? true : args.pass === "false" ? false : undefined;
+    const updated = submitHostJobItem(args.jobId, args.item, text, {
+      score: typeof args.score === "number" && Number.isFinite(args.score) ? args.score : undefined,
+      pass: passVal,
+      reason: args.reason || undefined,
+    });
     const done = updated.items.filter((i) => i.status !== "pending").length;
     console.log(`Submitted ${args.item} (${done}/${updated.items.length}, status=${updated.status})`);
     return 0;
@@ -411,6 +429,138 @@ export function cmdJob(args: {
       console.error(`Error: ${pending.length} item(s) still pending in job ${job.job_id}`);
       return 2;
     }
+
+    if (job.kind === "evolve") {
+      const assetDir = path.join(paths.assetsDir, job.asset);
+      const candDir = path.join(assetDir, "candidates");
+      fs.mkdirSync(candDir, { recursive: true });
+      for (const item of job.items) {
+        let raw = String(item.output ?? "").trim();
+        if (raw.startsWith("```")) raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+        const targetDir = path.join(candDir, item.candidate);
+        if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
+        try {
+          const written = writeGeneratedBundle(raw, targetDir);
+          console.log(`  Wrote bundle: ${written}`);
+        } catch {
+          const mdOut = path.join(candDir, `${item.candidate}.md`);
+          fs.writeFileSync(mdOut, raw + "\n", "utf-8");
+          console.log(`  Wrote candidate markdown: ${mdOut}`);
+        }
+      }
+      console.log(`Finalized host evolve job ${job.job_id} (${job.items.length} candidate(s)).`);
+      return 0;
+    }
+
+    if (job.kind === "critic" || job.kind === "radar") {
+      const text = job.items.map((i) => String(i.output ?? "")).join("\n\n");
+      const today = new Date().toISOString().slice(0, 10);
+      const outPath =
+        job.kind === "critic"
+          ? path.join(paths.reportsDir, `${job.asset}-critic-${today}.md`)
+          : path.join(paths.radarPatternsDir, `${today}.md`);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, text + "\n", "utf-8");
+      console.log(`Finalized host ${job.kind} job ${job.job_id}: ${outPath}`);
+      return 0;
+    }
+
+    // Default: finalize arena host job into standard Arena report + BRIEFING refresh
+    const assetDir = path.join(paths.assetsDir, job.asset);
+    if (isDir(assetDir)) {
+      const meta = parseYamlMapping(path.join(assetDir, "meta.yaml"));
+      const championPath = resolveChampionPath(assetDir, meta);
+      const suitePath = path.join(assetDir, "evals", `${job.split}.yaml`);
+      const budget = Budget.fromMeta(meta);
+      const allCands: Record<string, string | null> = {
+        champion: championPath,
+        bare: null,
+        ...candidateEntries(assetDir),
+      };
+      const candidateMeta: Record<string, { chars: number; budgetLimits: Record<string, any> }> = {};
+      const bundles: Record<string, Record<string, string>> = {};
+      for (const [cid, cPath] of Object.entries(allCands)) {
+        if (cPath && isFile(cPath)) {
+          candidateMeta[cid] = { chars: fs.readFileSync(cPath, "utf-8").length, budgetLimits: budget.toLimits() };
+          bundles[cid] = bundleHashes(cPath);
+        } else {
+          candidateMeta[cid] = { chars: 0, budgetLimits: budget.toLimits() };
+        }
+      }
+
+      const details = job.items.map((item) => {
+        const score = typeof item.score === "number" ? item.score : 100;
+        const pass = typeof item.pass === "boolean" ? item.pass : !item.error && score >= 70;
+        const usage = item.usage ?? {};
+        return {
+          candidate: item.candidate,
+          case_id: item.case_id,
+          score,
+          pass: !item.error && pass,
+          reason: item.reason ?? (item.error || "Evaluated via host-agent delegation"),
+          error: item.error,
+          output: item.output ?? "",
+          latency_sec: item.elapsed_sec ?? 1.0,
+          cost_usd: 0,
+          usage,
+          artifacts: {},
+          budget_check: budget.check(usage, item.elapsed_sec ?? 1.0, item.output ?? ""),
+        };
+      });
+
+      const summaries = summarizeArenaResults(details, candidateMeta);
+      const byId = new Map(summaries.map((s) => [s.id, s]));
+      const champSum = byId.get("champion") ?? null;
+      const bareSum = byId.get("bare") ?? null;
+      const bv = bareVerdict(champSum?.avg_score, bareSum?.avg_score);
+
+      const promotionGates: Record<string, Record<string, any>> = {};
+      if (championPath) {
+        for (const [cid, cPath] of Object.entries(allCands)) {
+          if (!cid.startsWith("challenger_") || !cPath) continue;
+          const cCheck = checkContract(assetDir, cPath, championPath);
+          promotionGates[cid] = promotionGate(cCheck, byId.get(cid) ?? null, champSum, job.split);
+        }
+      }
+
+      const runId = historyId();
+      const report = {
+        run_id: runId,
+        generated_at: new Date().toISOString(),
+        asset: job.asset,
+        split: job.split,
+        engine: "host",
+        cli: "host",
+        model: job.host_agent,
+        effort: "",
+        verdict: bv.badge,
+        bare_delta: bv.delta,
+        promotion:
+          Object.entries(promotionGates)
+            .filter(([, g]) => g.eligible)
+            .map(([id]) => id)
+            .join(", ") || "Keep Champion",
+        summaries,
+        details,
+        promotion_gates: promotionGates,
+        run_meta: { error_count: details.filter((d) => Boolean(d.error)).length, backend: "host", job_id: job.job_id },
+        evaluation: {
+          promotion_inputs: isFile(suitePath) ? promotionInputs(assetDir, suitePath) : {},
+          inputs_changed: false,
+          bundles,
+        },
+      };
+
+      fs.mkdirSync(paths.reportsDir, { recursive: true });
+      const resultPath = path.join(paths.reportsDir, `${job.asset}-${job.split}-host-result.json`);
+      writeJsonAtomically(resultPath, report);
+      writeHistory("arena", runId, dashboardReport(report));
+      args.onRefresh?.();
+      console.log(`Finalized host job ${job.job_id} (${job.items.length} completed item(s)) -> ${resultPath}`);
+      console.log(`Verdict: ${bv.badge}`);
+      return 0;
+    }
+
     console.log(`Finalized host job ${job.job_id} (${job.items.length} completed item(s)).`);
     return 0;
   }

@@ -236,6 +236,23 @@ export function cmdPromote(args: {
     return 0;
   }
 
+  if (applyAllowed) {
+    const currentReport = findLatestHoldoutReport(args.name);
+    const currentCheck = checkContract(assetDir, candPath, championPath);
+    if (
+      currentReport !== latestReport ||
+      JSON.stringify(currentReport ? loadJsonState(currentReport) : {}) !== JSON.stringify(rep) ||
+      JSON.stringify(currentCheck) !== JSON.stringify(contractCheck)
+    ) {
+      applyAllowed = false;
+      gateReason = "Inputs or evidence changed during preview; rerun promote";
+    } else {
+      const [ok, reason] = promotionDecision(rep, assetDir, championPath, candPath, candId, mode, currentCheck);
+      applyAllowed = ok;
+      gateReason = reason;
+    }
+  }
+
   if (!applyAllowed) {
     console.error(`\n[blocked] Promotion denied: ${gateReason}`);
     return 2;
