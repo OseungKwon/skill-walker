@@ -7,11 +7,24 @@ and measures always-on metadata / body context budgets.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import math
+import os
 import re
+import time
 from pathlib import Path
 from typing import Any
+
+DEFAULT_USAGE_DAYS = 30
+DEFAULT_USAGE_SOURCES: tuple[tuple[str, str, str], ...] = (
+    ("Antigravity", "~/.gemini/antigravity/brain", "antigravity"),
+    ("Claude", "~/.claude/projects", "rglob_jsonl"),
+    ("Codex", "~/.codex/sessions", "rglob_jsonl"),
+)
+_SKILL_PATH_USAGE_RE = re.compile(r"/skills/([a-z0-9][a-z0-9_-]*)/SKILL\.md")
+_SKILL_TOOL_USAGE_RE = re.compile(r'"skill"\s*:\s*"([a-z0-9][a-z0-9_-]*)"')
+_MAX_SKILLS_PER_LINE = 3  # Skip system-prompt catalog lines listing many skills at once
 
 DEFAULT_DISCOVER_DIRS: tuple[str, ...] = (
     "~/.agents/skills",
@@ -619,4 +632,126 @@ def analyze_portfolio(
         "collisions": collisions,
         "bloated": bloated,
         "summary": summary,
+    }
+
+
+def _iter_recent_log_files(root: Path, mode: str, cutoff: float) -> tuple[list[tuple[Path, float]], str]:
+    """Safely collect recent session JSONL files without raising on permission errors."""
+    try:
+        if not root.exists():
+            return [], "missing"
+        if not root.is_dir():
+            return [], "missing"
+    except PermissionError:
+        return [], "permission_denied"
+    except OSError:
+        return [], "unreadable"
+
+    files: list[tuple[Path, float]] = []
+    if mode == "antigravity":
+        try:
+            entries = list(root.iterdir())
+        except PermissionError:
+            return [], "permission_denied"
+        except OSError:
+            return [], "unreadable"
+        for entry in entries:
+            try:
+                if not entry.is_dir():
+                    continue
+                transcript = entry / ".system_generated" / "logs" / "transcript.jsonl"
+                if transcript.is_file():
+                    mtime = transcript.stat().st_mtime
+                    if mtime >= cutoff:
+                        files.append((transcript, mtime))
+            except OSError:
+                continue
+        return files, "ok"
+
+    # rglob_jsonl via os.walk so a single unreadable subdirectory never aborts the scan
+    try:
+        with os.scandir(root) as it:
+            next(it, None)
+    except PermissionError:
+        return [], "permission_denied"
+    except OSError:
+        return [], "unreadable"
+
+    for dirpath, _dirnames, filenames in os.walk(root, onerror=lambda _err: None):
+        for fname in filenames:
+            if not fname.endswith(".jsonl"):
+                continue
+            fpath = Path(dirpath) / fname
+            try:
+                mtime = fpath.stat().st_mtime
+                if mtime >= cutoff:
+                    files.append((fpath, mtime))
+            except OSError:
+                continue
+    return files, "ok"
+
+
+def scan_skill_usage(
+    skill_names: list[str] | None = None,
+    *,
+    days: int = DEFAULT_USAGE_DAYS,
+    sources: tuple[tuple[str, str, str], ...] = DEFAULT_USAGE_SOURCES,
+) -> dict[str, Any]:
+    """Read-only scan of recent local CLI session logs to count per-skill sessions.
+
+    Never raises on missing directories, permission errors (e.g. sandboxed paths),
+    or malformed lines. Skips lines listing 4+ skills at once to avoid counting
+    system-prompt skill catalogs.
+    """
+    window_days = max(1, int(days or DEFAULT_USAGE_DAYS))
+    cutoff = time.time() - window_days * 86400
+    counts: dict[str, int] = {}
+    last_used_ts: dict[str, float] = {}
+    source_rows: list[dict[str, Any]] = []
+    total_sessions = 0
+
+    for label, raw_root, mode in sources:
+        root = Path(raw_root).expanduser()
+        files, status = _iter_recent_log_files(root, mode, cutoff)
+        source_rows.append({"name": label, "status": status, "sessions": len(files)})
+        if status != "ok":
+            continue
+        total_sessions += len(files)
+        for fpath, mtime in files:
+            seen_in_session: set[str] = set()
+            try:
+                with fpath.open("r", encoding="utf-8", errors="ignore") as fh:
+                    for line in fh:
+                        if "/skills/" in line:
+                            matches = set(_SKILL_PATH_USAGE_RE.findall(line))
+                            if 0 < len(matches) <= _MAX_SKILLS_PER_LINE:
+                                seen_in_session.update(matches)
+                        if '"skill"' in line:
+                            tool_matches = set(_SKILL_TOOL_USAGE_RE.findall(line))
+                            if 0 < len(tool_matches) <= _MAX_SKILLS_PER_LINE:
+                                seen_in_session.update(tool_matches)
+            except OSError:
+                continue
+            for sname in seen_in_session:
+                counts[sname] = counts.get(sname, 0) + 1
+                if mtime > last_used_ts.get(sname, 0.0):
+                    last_used_ts[sname] = mtime
+
+    last_used = {
+        sname: dt.date.fromtimestamp(ts).isoformat()
+        for sname, ts in last_used_ts.items()
+    }
+    unused_skills: list[str] = []
+    if skill_names and total_sessions > 0:
+        unused_skills = sorted(s for s in set(skill_names) if counts.get(s, 0) == 0)
+
+    partial = any(row["status"] in ("permission_denied", "unreadable") for row in source_rows)
+    return {
+        "days": window_days,
+        "counts": counts,
+        "last_used": last_used,
+        "sources": source_rows,
+        "total_sessions": total_sessions,
+        "unused_skills": unused_skills,
+        "partial": partial,
     }

@@ -13,7 +13,7 @@ from asset_commands import _discover_dirs_from_config, _registered_asset_metas
 from dashboard import write_markdown_reports
 from evolution import CRITIC_NO_ACTION, _parse_critic_report
 from pathlib import Path
-from portfolio import analyze_portfolio
+from portfolio import DEFAULT_USAGE_DAYS, analyze_portfolio, scan_skill_usage
 from promotion import (
     _candidate_entries,
     _find_latest_holdout_report,
@@ -562,6 +562,15 @@ def _collect_dashboard_payload(
         "stale_days": int(cfg.get("stale_days") or 14),
     }
     portfolio = analyze_portfolio(_discover_dirs_from_config(cfg), _registered_asset_metas())
+    try:
+        usage_days = max(1, int(cfg.get("usage_days") or DEFAULT_USAGE_DAYS))
+    except (TypeError, ValueError):
+        usage_days = DEFAULT_USAGE_DAYS
+    tracked_names = [
+        str(a["name"]) for a in assets
+        if a.get("name") and a.get("triage_status") != "archived"
+    ]
+    usage = scan_skill_usage(tracked_names, days=usage_days)
     payload = {
         "home": str(workspace.HOME_DIR),
         "initial_asset": initial_asset,
@@ -575,6 +584,7 @@ def _collect_dashboard_payload(
         "promotions": promotions,
         "schedule": schedule,
         "portfolio": portfolio,
+        "usage": usage,
     }
     return payload, previews
 

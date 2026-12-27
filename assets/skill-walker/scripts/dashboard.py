@@ -305,6 +305,88 @@ def _latest_automation_line(
     return " · ".join(parts)
 
 
+def _usage_source_note(usage: dict[str, Any]) -> str:
+    """Format a transparent, concise note of which local CLI logs were scanned."""
+    sources = list(usage.get("sources") or [])
+    ok_parts = [f"{s['name']} {s['sessions']}" for s in sources if s.get("status") == "ok" and s.get("sessions", 0) > 0]
+    denied = [str(s["name"]) for s in sources if s.get("status") in ("permission_denied", "unreadable")]
+    parts: list[str] = []
+    if ok_parts:
+        parts.append(" · ".join(ok_parts) + "세션 기준")
+    if denied:
+        parts.append(", ".join(denied) + " 접근 제한으로 제외")
+    return " / ".join(parts)
+
+
+def _compute_portfolio_roi(
+    assets: list[dict[str, Any]],
+    reports: list[dict[str, Any]],
+    promotions: list[dict[str, Any]],
+    portfolio: dict[str, Any],
+) -> dict[str, Any]:
+    """Derive concise, grounded diet/retirement ROI metrics from existing local data."""
+    pf_summary: dict[str, Any] = dict(portfolio.get("summary") or {})
+    pf_bloated: list[dict[str, Any]] = list(portfolio.get("bloated") or [])
+
+    retire_candidates: list[str] = []
+    for asset in assets:
+        st = (asset.get("sleep_test") or {}).get("status")
+        if st in ("near_bare", "underperforming"):
+            retire_candidates.append(str(asset.get("name", "")))
+
+    bloated_body_tokens = sum(int(b.get("body_tokens") or 0) for b in pf_bloated)
+    total_desc_tokens = int(pf_summary.get("total_desc_tokens") or 0)
+
+    # Estimate description tokens reclaimable if sleep-test candidates are retired
+    skill_desc_map = {
+        str(s.get("name", "")): int(s.get("desc_tokens") or 0)
+        for s in (portfolio.get("skills") or [])
+        if isinstance(s, dict)
+    }
+    retire_desc_tokens = sum(skill_desc_map.get(name, 0) for name in retire_candidates)
+
+    # Actual savings recorded across applied promotions matched to Arena reports
+    report_by_run: dict[str, dict[str, Any]] = {
+        str(r.get("run_id")): r for r in reports if r.get("run_id")
+    }
+    promoted_count = len(promotions)
+    before_chars_total = 0
+    after_chars_total = 0
+    measured_promotions = 0
+    for ev in promotions:
+        rep = report_by_run.get(str(ev.get("arena_run_id") or ""))
+        if not rep:
+            continue
+        champ = _summary_for(rep, "champion")
+        cand = _summary_for(rep, str(ev.get("candidate") or ""))
+        if not champ or not cand:
+            continue
+        c_chars = int(champ.get("prompt_chars") or 0)
+        t_chars = int(cand.get("prompt_chars") or 0)
+        if c_chars > 0 and t_chars > 0:
+            before_chars_total += c_chars
+            after_chars_total += t_chars
+            measured_promotions += 1
+
+    saved_chars = before_chars_total - after_chars_total
+    saved_pct = round(saved_chars / before_chars_total * 100.0, 1) if before_chars_total > 0 else None
+
+    return {
+        "total_desc_tokens": total_desc_tokens,
+        "retire_candidates": retire_candidates,
+        "retire_desc_tokens": retire_desc_tokens,
+        "bloated_count": len(pf_bloated),
+        "bloated_body_tokens": bloated_body_tokens,
+        "collision_count": int(pf_summary.get("collision_count") or 0),
+        "high_collision_count": int(pf_summary.get("high_collision_count") or 0),
+        "duplicate_copy_count": int(pf_summary.get("duplicate_copy_count") or 0),
+        "promoted_count": promoted_count,
+        "measured_promotions": measured_promotions,
+        "saved_chars": saved_chars,
+        "saved_pct": saved_pct,
+    }
+
+
 def build_briefing_markdown(
     payload: dict[str, Any],
     *,
@@ -316,9 +398,17 @@ def build_briefing_markdown(
     walks: list[dict[str, Any]] = list(payload.get("walks") or [])
     autos: list[dict[str, Any]] = list(payload.get("autos") or [])
     radar: dict[str, Any] = dict(payload.get("radar") or {})
+    promotions: list[dict[str, Any]] = list(payload.get("promotions") or [])
     schedule: dict[str, Any] = dict(payload.get("schedule") or {})
     portfolio: dict[str, Any] = dict(payload.get("portfolio") or {})
+    usage: dict[str, Any] = dict(payload.get("usage") or {})
+    usage_days = int(usage.get("days") or 30)
+    usage_counts: dict[str, int] = dict(usage.get("counts") or {})
+    usage_total_sessions = int(usage.get("total_sessions") or 0)
+    usage_unused: list[str] = list(usage.get("unused_skills") or [])
+    usage_note = _usage_source_note(usage)
     pf_summary: dict[str, Any] = dict(portfolio.get("summary") or {})
+    roi = _compute_portfolio_roi(assets, reports, promotions, portfolio)
     now_str = generated_at or dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
 
     sorted_assets = sorted(assets, key=lambda a: (_status_info(a)[1], str(a.get("name", ""))))
@@ -349,6 +439,79 @@ def build_briefing_markdown(
         "개인 스킬·하네스를 스킬 없이 실행한 결과와 비교해 노후화를 점검하고, 포트폴리오 전체의 충돌·비대화·은퇴 대상을 찾아 사람 승인으로 정리하는 시스템입니다.",
         "",
         f"> {' · '.join(meta_parts)}",
+        "",
+        "## 한눈에 보는 절감 효과",
+        "",
+        "| 항목 | 현재 | 설명 |",
+        "| :--- | :---: | :--- |",
+        f"| **매 턴 상주 설명** | ~{roi['total_desc_tokens']:,}토큰 | 활성 스킬 설명 합계 |",
+        (
+            f"| **정리 · 축소 후보** | **{len(roi['retire_candidates'])}개** | "
+            + (
+                "`"
+                + "`, `".join(roi["retire_candidates"][:3])
+                + ("`" if len(roi["retire_candidates"]) <= 3 else "` 외")
+                + f" 정리 시 ~{roi['retire_desc_tokens']:,}토큰/턴 절감"
+                if roi["retire_candidates"]
+                else "스킬 없을 때와 비슷한 자산 없음"
+            )
+            + " |"
+        ),
+        (
+            f"| **긴 본문 스킬** | **{roi['bloated_count']}개** | "
+            + (
+                f"호출 시 본문 ~{roi['bloated_body_tokens']:,}토큰 (줄이거나 스크립트로 분리 권장)"
+                if roi["bloated_count"]
+                else "길이가 과한 스킬 없음"
+            )
+            + " |"
+        ),
+        (
+            f"| **최근 {usage_days}일 미사용** | "
+            + (f"**{len(usage_unused)}개**" if usage_total_sessions > 0 else "미확인")
+            + " | "
+            + (
+                (
+                    "`"
+                    + "`, `".join(usage_unused[:4])
+                    + ("`" if len(usage_unused) <= 4 else f"` 외 {len(usage_unused) - 4}개")
+                    + (f" ({usage_note})" if usage_note else "")
+                )
+                if usage_total_sessions > 0 and usage_unused
+                else (
+                    f"최근 {usage_days}일 내 모두 1회 이상 사용" + (f" ({usage_note})" if usage_note else "")
+                    if usage_total_sessions > 0
+                    else (usage_note or "읽을 수 있는 최근 로컬 로그 없음")
+                )
+            )
+            + " |"
+        ),
+        (
+            f"| **충돌 · 중복** | {roi['collision_count']}쌍 · {roi['duplicate_copy_count']}건 | "
+            + (
+                f"위험도 높음 {roi['high_collision_count']}쌍"
+                if roi["high_collision_count"]
+                else "즉시 조치할 고위험 충돌 없음"
+            )
+            + " |"
+        ),
+        (
+            f"| **누적 반영 결과** | **{roi['promoted_count']}회** | "
+            + (
+                (
+                    f"측정 {roi['measured_promotions']}회 기준 {roi['saved_chars']:,}자 감소 (-{roi['saved_pct']:.1f}%)"
+                    if roi["saved_chars"] > 0
+                    else (
+                        f"측정 {roi['measured_promotions']}회 기준 {abs(roi['saved_chars']):,}자 증가 (+{abs(roi['saved_pct']):.1f}%)"
+                        if roi["saved_chars"] < 0
+                        else f"측정 {roi['measured_promotions']}회 기준 길이 변동 없음 (0.0%)"
+                    )
+                )
+                if roi["measured_promotions"] and roi["saved_pct"] is not None
+                else "아직 길이 비교 가능한 반영 기록 없음"
+            )
+            + " |"
+        ),
         "",
         "## 지금 결정할 일",
         "",
@@ -495,8 +658,8 @@ def build_briefing_markdown(
         "",
         "## 한눈에 보는 자산 현황",
         "",
-        "| 자산 | 상태 | 스킬 효과 (없을 때 대비) | 핵심 메모 | 상세 |",
-        "| :--- | :--- | :--- | :--- | :---: |",
+        f"| 자산 | 상태 | 최근 {usage_days}일 | 스킬 효과 (없을 때 대비) | 핵심 메모 | 상세 |",
+        "| :--- | :--- | :---: | :--- | :--- | :---: |",
     ])
     for asset in sorted_assets:
         name = str(asset.get("name", ""))
@@ -504,8 +667,9 @@ def build_briefing_markdown(
         rep = reports[rep_idx] if isinstance(rep_idx, int) and 0 <= rep_idx < len(reports) else None
         st_label = _status_info(asset, rep)[0]
         memo = _short_memo(asset, rep)
+        use_cell = f"{usage_counts.get(name, 0)}회" if usage_total_sessions > 0 else "—"
         lines.append(
-            f"| `{_esc_cell(name)}` | {_esc_cell(st_label)} | {_sleep_cell(asset)} | {_esc_cell(memo)} | [보기](assets/{name}.md) |"
+            f"| `{_esc_cell(name)}` | {_esc_cell(st_label)} | {use_cell} | {_sleep_cell(asset)} | {_esc_cell(memo)} | [보기](assets/{name}.md) |"
         )
     lines.append("")
 
