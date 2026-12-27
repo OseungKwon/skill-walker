@@ -14,23 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
-
-      # Replace with your pinned release or submodule path to skill-walker
-      - name: Checkout skill-walker
-        uses: actions/checkout@v4
-        with:
-          repository: owner/skill-walker
-          path: .skill-walker-engine
+          node-version: "22"
 
       - name: Run deterministic skill portfolio gate (0 LLM calls)
         run: |
-          python3 .skill-walker-engine/scripts/walker.py discover \
-            --path .agents/skills \
-            --path .claude/skills \
-            --path .codex/skills \
-            --path .cursor/rules \
+          npx -y skill-walker discover \
+            --project \
             --ci \
             --max-desc-tokens 1500

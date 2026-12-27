@@ -4,126 +4,143 @@
 
 > don't sleep. use skill-walker.
 
-**A local-first maintenance, pruning, and contract-gated evaluation harness for AI agent skills (`SKILL.md`) and rules.**
+Skills and rules written to work around older models tend to outlive their usefulness. Once newer models handle those tasks natively, long instructions only slow responses down, burn context tokens every turn, and collide on triggers—while your **eval set** and **pass criteria** stay valuable across model upgrades.
 
-As base models improve, long instructions written to patch yesterday's model weaknesses quietly turn into dead weight—burning always-on context tokens, colliding on triggers, and slowing agents down. Yet your **problem definition** and **evaluation criteria** stay valuable across model generations.
-
-`skill-walker` continuously audits your local and project skill portfolio, benchmarks every skill against a **no-skill baseline (`Bare`)**, detects trigger collisions, duplicate drift, and unused skills from local logs, and only promotes changes after passing isolated holdout + contract checks and human diff approval.
+`skill-walker` audits your local and project skills (`SKILL.md`) and rules, benchmarks each one against a **no-skill baseline (`Bare`)**, and flags trigger overlaps, duplicate copies, and 30-day unused skills. Updates are never applied blindly: every change goes through isolated holdout checks and a diff review first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.png">
-  <img alt="skill-walker Auto Pipeline architecture diagram" src="docs/architecture-light.png">
+  <img alt="skill-walker architecture diagram" src="docs/architecture-light.png">
 </picture>
 
-## Quickstart (30 seconds, zero dependencies)
+## Quickstart
 
-Requires **Python 3.10+** (standard library only — no `pip install` needed).
+Requires **Node.js 22+**. Everything runs locally with zero runtime dependencies and no remote server.
 
 ```bash
-git clone https://github.com/<owner>/skill-walker.git
-cd skill-walker
+# 1. Install into detected agents (Antigravity, Claude Code, Codex) in one command
+npx skill-walker install
 
-# 1. Instant zero-config portfolio health check (0 LLM calls)
-#    Finds unregistered skills, trigger collisions, duplicate drift, bloat, and 30d unused skills
-python3 scripts/walker.py discover
+# 2. Scan your installed skills (0 LLM calls)
+npx skill-walker discover
 
-# 2. Verify your environment (Python, CLIs, data home, skill dirs, local logs)
-python3 scripts/walker.py doctor
-
-# 3. Initialize personal data home (~/.skill-walker/) and generate your briefing
-python3 scripts/walker.py setup
-python3 scripts/walker.py discover --register
-python3 scripts/walker.py view --print
+# 3. Check environment and generate ~/.skill-walker/reports/BRIEFING.md
+npx skill-walker doctor
+npx skill-walker setup && npx skill-walker discover --register && npx skill-walker view --print
 ```
 
-### Supported CLIs & Skill Paths
-- **Auto-detected host CLI (`default_cli: auto`)**: Automatically uses `claude` inside Claude Code, `codex` inside Codex, and `antigravity` inside Antigravity. Outside an agent host, falls back to `fallback_cli` in `walker.yaml` or the first installed CLI (`claude → codex → agy`).
-- **Discovered paths**: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.cursor/rules` (plus project-local `.agents/skills`, `.claude/skills`, `.codex/skills`, `.cursor/rules` with `--project`).
+`npx skill-walker install` detects installed Antigravity (`~/.gemini/config/plugins/skill-walker`), Claude Code (`~/.claude/skills/skill-walker`), and Codex (`~/.codex/skills/skill-walker`) setups and installs the right native bundle without duplicates (`--target agy,claude,codex`, `--clean-duplicates`, and `uninstall` supported). For frequent CLI use, you can also install globally with `npm install -g skill-walker`.
 
 ---
 
-## Why `skill-walker`?
+## Model Backends (`default_backend: auto`)
 
-| Tool Category | Examples | What `skill-walker` adds |
+`skill-walker` adapts to whatever local setup you already have, even without a separate terminal CLI installed:
+
+1. **Host delegation (`host`)**: Inside agent chat sessions (Antigravity, Codex App, Cursor, Claude Code), writes isolated job files to `~/.skill-walker/jobs/` so nested sandbox auth never gets in the way. Results can be submitted and finalized in a single call via `job submit-batch <job_id> --file results.json --finalize`.
+2. **Local CLIs (`cli`)**: In a normal terminal, automatically finds `claude`, `codex`, and `agy` in `PATH` or macOS `.app` bundles.
+3. **Direct API (`api`)**: When `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, or `OLLAMA_HOST` is set, calls the provider directly with Node 22's built-in `fetch`.
+
+By default, discovery scans `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, and `~/.cursor/rules`. Pass `--project` to include project-local `.agents/skills`, `.claude/skills`, `.codex/skills`, and `.cursor/rules`.
+
+---
+
+## How it compares
+
+| Tool | Scope | What `skill-walker` adds |
 | :--- | :--- | :--- |
-| **Skill linters** | `cclint`, `agent-skill-linter` | Goes beyond syntax checks: runs **no-skill (`Bare`) baseline evals** to recommend pruning/retiring obsolete skills |
-| **Prompt eval CLIs** | `Promptfoo` | Built specifically for `SKILL.md` bundles: **holdout isolation**, **behavior contracts (`requirements.json`)**, **SHA-256 bundle binding**, and **automatic Track A/B evolution** |
-| **Skill authors** | `skill-creator` | `skill-creator` builds or edits 1 skill; `skill-walker` governs your **entire portfolio**, tracks **local session usage**, and gates promotions via a single `BRIEFING.md` |
+| **Skill linters** (`cclint`, etc.) | Syntax and frontmatter | Benchmarks against a **no-skill (`Bare`) baseline** so you know which skills to trim or retire |
+| **Prompt eval CLIs** (`Promptfoo`) | Generic prompts | Purpose-built for `SKILL.md` bundles with holdout isolation, behavior contracts, SHA-256 bundle binding, **Batch Judge**, and parallel Track A/B edits |
+| **`skill-creator`** | Authoring one skill | Audits your **entire skill portfolio**, tracks 30-day usage from local session logs, and gates updates through `BRIEFING.md` |
 
 ---
 
-## Core Features
+## Main Features
 
-1. **Zero-Config Portfolio Diagnostics & CI Gate (`discover`, `discover --ci`)**
-   - Scans local and project skill/rule folders for **trigger collisions** (EN/KO aware), **cross-CLI duplicate drift**, **always-on description token cost**, **bloated bodies**, and **30-day unused skills** (read-only scan of Antigravity, Claude, and Codex session logs).
-   - `--ci` runs deterministically with **0 LLM calls** and exits with code `2` on high-severity collisions, diverged duplicates, missing sources, or token-budget overruns. See [docs/ci-workflow.example.yml](docs/ci-workflow.example.yml).
-2. **No-Skill Baseline Pruning (`Bare` comparison)**
-   - Every `arena` run evaluates a no-skill baseline alongside your current skill. When the base model matches your skill, `skill-walker` recommends trimming or retiring it instead of piling on more rules.
-3. **Anti-Overfitting & Contract-Gated Promotion**
-   - Evolution agents can never read or edit `evals/holdout.yaml`.
-   - `promote` is a read-only unified diff preview by default; `promote --apply` backs up the current skill automatically and blocks promotion if required behavior contracts, input hashes, or measured token/turn budgets fail.
-4. **Single Briefing Workflow (`BRIEFING.md`)**
-   - Both humans and agents read `~/.skill-walker/reports/BRIEFING.md`, featuring an at-a-glance savings summary, prioritized action items, and per-asset drilldowns.
+- **Portfolio audit & CI gate (`discover`, `discover --ci`)**: Classifies every skill as `Awake`, `Heavy`, `Asleep`, or `Friction`, catching EN/KO trigger overlaps, diverged copies, description token load, and 30-day unused skills. Session logs are indexed incrementally in `~/.skill-walker/cache/usage-index.json` so only modified files are re-read. `--ci` makes zero LLM calls and exits with code `2` on failures. ([CI example](docs/ci-workflow.example.yml))
+- **No-skill baseline & Batch Judge (`arena`)**: Benchmarks every skill alongside a no-skill baseline (`Bare`) and scores all candidate outputs for the same case in a single judge call to reduce judge overhead.
+- **Parallel candidates & safe apply (`evolve`, `promote`)**: Generates Track A (shorter prompt) and Track B (`scripts/` refactor) in parallel while keeping `evals/holdout.yaml` strictly isolated. `promote` prints a read-only diff by default; `--apply` backs up the original and verifies contract and input hashes before writing.
+- **Single briefing (`BRIEFING.md`)**: Collects health summaries and prioritized actions into `~/.skill-walker/reports/BRIEFING.md` so you can approve follow-up steps by number.
 
 ---
 
-## Key Commands
+## Common Commands
 
 ```bash
-# Check environment readiness
-python3 scripts/walker.py doctor
+# Version & environment check
+npx skill-walker --version
+npx skill-walker doctor
 
-# Portfolio health check (local + project) and CI gate
-python3 scripts/walker.py discover --project
-python3 scripts/walker.py discover --project --ci --max-desc-tokens 1500
+# Audit local + project skills / CI gate (0 LLM calls)
+npx skill-walker discover --project
+npx skill-walker discover --project --ci --max-desc-tokens 1500
 
-# Register discovered skills and run periodic portfolio walk
-python3 scripts/walker.py discover --register
-python3 scripts/walker.py walk --dry-run
-python3 scripts/walker.py walk
+# Register skills and walk stale/changed ones
+npx skill-walker discover --register
+npx skill-walker walk --dry-run
+npx skill-walker walk
 
 # Refresh and print BRIEFING.md
-python3 scripts/walker.py view --print
+npx skill-walker view --print
 
-# Preview diff and safely promote with automatic backup
-python3 scripts/walker.py promote <asset> <candidate>
-python3 scripts/walker.py promote <asset> <candidate> --apply
+# Preview diff, then back up and apply
+npx skill-walker promote <asset> <candidate>
+npx skill-walker promote <asset> <candidate> --apply
 ```
 
 <details>
-<summary>Advanced commands (auto, arena, capture, radar, critic, contract, verify, tests)</summary>
+<summary>More commands (auto, arena, evolve, job, capture, radar, critic, contract, verify)</summary>
 
 ```bash
-# End-to-end single-asset pipeline (evolve -> holdout arena -> verify -> summary)
-python3 scripts/walker.py auto <asset> --dry-run
-python3 scripts/walker.py auto <asset>
+# Full single-skill pipeline (evolve -> holdout arena -> verify -> summary)
+npx skill-walker auto <asset> --dry-run
+npx skill-walker auto <asset>
 
-# Capture a real failure case (or extract deterministically from a trace log)
-python3 scripts/walker.py capture <asset> --input "..." --expected "..." --reason "..."
-python3 scripts/walker.py capture <asset> --from-trace fail.log --split dev --dry-run
+# Add a failure case to dev.yaml (or extract from a trace file)
+npx skill-walker capture <asset> --input "..." --expected "..." --reason "..."
+npx skill-walker capture <asset> --from-trace fail.log --split dev --dry-run
 
-# Cross-model / reasoning-effort comparison
-python3 scripts/walker.py arena <asset> --split holdout --candidates champion,bare \
+# Compare multiple models / reasoning efforts in parallel
+npx skill-walker arena <asset> --split holdout --candidates champion,bare \
   --models claude:default@low,codex:default@medium
 
-# Behavior contracts, independent verification, Track C critic, radar
-python3 scripts/walker.py contract <asset> --init
-python3 scripts/walker.py verify <asset> challenger_b --from-arena
-python3 scripts/walker.py critic <asset>
-python3 scripts/walker.py radar --topic "agent harness simplification"
+# Host delegation jobs (one-shot submit + finalize)
+npx skill-walker job list
+npx skill-walker job submit-batch <job_id> --file results.json --finalize
 
-# Status & full unit test suite
-python3 scripts/walker.py status
-python3 -m unittest discover -s assets/skill-walker/tests -v
+# Contracts, independent verification, critique, radar, status
+npx skill-walker contract <asset> --init
+npx skill-walker verify <asset> challenger_b --from-arena
+npx skill-walker critic <asset>
+npx skill-walker radar --topic "agent harness simplification"
+npx skill-walker status
 ```
 
 </details>
 
 ---
 
-## Architecture & Docs
+## Development & Release
 
-- Briefing design & decision flow: [DESIGN.md](DESIGN.md)
-- Behavior contracts, verification ledgers, and bundle hashing spec: [assets/skill-walker/references/contract-format.md](assets/skill-walker/references/contract-format.md)
-- GitHub Actions CI template: [docs/ci-workflow.example.yml](docs/ci-workflow.example.yml)
-- Korean documentation: [README.ko.md](README.ko.md)
+```bash
+git clone https://github.com/OseungKwon/skill-walker.git
+cd skill-walker
+npm install
+
+# Build (syncs dist, skill bundle, and Antigravity plugin), typecheck, and run E2E tests
+npm run verify
+
+# Enable commit-message git hook
+npm run setup:hooks
+
+# Bump version, update CHANGELOG, tag, and publish via GitHub Actions OIDC
+npm run release -- patch --dry-run
+npm run release -- patch --push
+```
+
+## Docs
+
+- Briefing format: [DESIGN.md](DESIGN.md)
+- Contract, verification, and bundle hash spec: [assets/skill-walker/references/contract-format.md](assets/skill-walker/references/contract-format.md)
+- GitHub Actions CI example: [docs/ci-workflow.example.yml](docs/ci-workflow.example.yml)
+- Korean docs: [README.ko.md](README.ko.md)
