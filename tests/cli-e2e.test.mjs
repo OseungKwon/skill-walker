@@ -20,6 +20,11 @@ function makeTmpDir(prefix = "sw-test-") {
 }
 
 test("setup, init, list, status, prep, capture, contract, verify, view end-to-end", () => {
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8")).version;
+  const ver = runWalker(["--version"]);
+  assert.equal(ver.status, 0, ver.stderr);
+  assert.equal(ver.stdout.trim(), pkgVersion);
+
   const tmpHome = makeTmpDir();
   try {
     // 1. setup

@@ -11,11 +11,15 @@ import { cmdCapture, cmdContract, cmdJob, cmdVerify } from "./pipelines/review.j
 import { cmdAuto, cmdPrep, cmdWalk } from "./pipelines/workflows.js";
 import { cmdImprove, cmdView, generateBriefingMarkdown } from "./reports/briefing.js";
 
-const HELP = `skill-walker — don't sleep. use skill-walker.
+declare const __WALKER_VERSION__: string | undefined;
+const VERSION = typeof __WALKER_VERSION__ === "string" ? __WALKER_VERSION__ : "0.0.0-dev";
+
+const HELP = `skill-walker v${VERSION} — don't sleep. use skill-walker.
 Keep your evals. Delete your prompts.
 
 Usage:
   skill-walker [--home <dir>] <command> [options]
+  skill-walker --version | --help
 
 Commands:
   discover    Scan local/project skills for Awake/Heavy/Asleep/Friction sleep diagnosis (--ci, --json, --project, --register)
@@ -59,6 +63,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const { home, rest } = extractGlobalHome(argv);
   if (rest.length === 0 || rest[0] === "-h" || rest[0] === "--help") {
     console.log(HELP);
+    return 0;
+  }
+  if (rest[0] === "-v" || rest[0] === "--version") {
+    console.log(VERSION);
     return 0;
   }
 
