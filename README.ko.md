@@ -20,11 +20,14 @@ AI 모델이 빠르게 좋아지면서, 예전 모델의 부족한 점을 보완
 ### 빠른 설치
 
 ```bash
-# 설치된 에이전트(Antigravity · Claude Code · Codex)에 한 번에 등록
-npx skill-walker install --clean-duplicates
+# 설치된 에이전트(Antigravity · Claude Code · Codex)에 한 번에 등록 (업데이트도 동일 명령)
+npx skill-walker@latest install --clean-duplicates
 
 # (선택) 터미널에서 skill-walker 명령을 바로 쓰고 싶다면 전역 설치
 npm install -g skill-walker
+
+# (개발자용) 로컬 레포와 심볼릭 링크로 연결해 빌드·릴리스 시 즉시 반영
+node dist/walker.mjs install --link --clean-duplicates
 ```
 
 `npx skill-walker install`은 컴퓨터에 설치된 Antigravity(`~/.gemini/config/plugins/skill-walker`), Claude Code(`~/.claude/skills/skill-walker`), Codex(`~/.codex/skills/skill-walker`)를 자동으로 감지해 각 도구가 읽는 위치에 중복 없이 등록합니다 (`--target agy,claude,codex`, `uninstall` 지원).

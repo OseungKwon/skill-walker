@@ -20,11 +20,14 @@ Requires **Node.js 22+**. Everything runs locally with zero runtime dependencies
 ### Quick Install
 
 ```bash
-# Install into detected agents (Antigravity, Claude Code, Codex) in one command
-npx skill-walker install --clean-duplicates
+# Install or update across detected agents (Antigravity, Claude Code, Codex) in one command
+npx skill-walker@latest install --clean-duplicates
 
 # (Optional) Install CLI globally
 npm install -g skill-walker
+
+# (Local dev) Symlink directly to this repo so builds and releases sync immediately
+node dist/walker.mjs install --link --clean-duplicates
 ```
 
 `npx skill-walker install` detects installed Antigravity (`~/.gemini/config/plugins/skill-walker`), Claude Code (`~/.claude/skills/skill-walker`), and Codex (`~/.codex/skills/skill-walker`) setups and installs the right native bundle without duplicates (`--target agy,claude,codex` and `uninstall` supported).

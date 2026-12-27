@@ -60,7 +60,8 @@ jobs:
             echo "Packed CLI version mismatch: $ACTUAL_VERSION != $VERSION" >&2
             exit 1
           fi
-          node "$TMP_DIR/package/dist/walker.mjs" doctor --json >/dev/null
+          node "$TMP_DIR/package/dist/walker.mjs" --help >/dev/null
+          node "$TMP_DIR/package/dist/walker.mjs" discover --json >/dev/null
           rm -rf "$TMP_DIR" "$TARBALL"
 
       - name: Publish to npm

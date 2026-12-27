@@ -320,6 +320,13 @@ test("install and uninstall manage Antigravity, Claude Code, and Codex targets c
     assert.equal(fs.existsSync(path.join(fakeHome, ".gemini", "config", "plugins", "skill-walker")), false);
     assert.equal(fs.existsSync(path.join(fakeHome, ".claude", "skills", "skill-walker")), false);
     assert.equal(fs.existsSync(path.join(fakeHome, ".codex", "skills", "skill-walker")), false);
+
+    // --link mode creates symlinks directly to the repo's synced bundles
+    const linked = runWalker(["install", "--link"], { HOME: fakeHome });
+    assert.equal(linked.status, 0, linked.stderr);
+    assert.ok(fs.lstatSync(path.join(fakeHome, ".gemini", "config", "plugins", "skill-walker")).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(fakeHome, ".claude", "skills", "skill-walker")).isSymbolicLink());
+    assert.ok(fs.lstatSync(path.join(fakeHome, ".codex", "skills", "skill-walker")).isSymbolicLink());
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }

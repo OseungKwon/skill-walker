@@ -23,6 +23,7 @@ const TARGET_ALIASES: Record<string, InstallTarget> = {
 function findPackageSources(): {
   skillDir: string;
   walkerBundle: string;
+  pluginDir: string | null;
   pluginManifest: string | null;
 } {
   const thisFile = fileURLToPath(import.meta.url);
@@ -36,7 +37,8 @@ function findPackageSources(): {
   for (const root of candidates) {
     const assetSkill = path.join(root, "assets", "skill-walker");
     const distWalker = path.join(root, "dist", "walker.mjs");
-    const pluginJson = path.join(root, "plugins", "antigravity", "plugin.json");
+    const pluginDir = path.join(root, "plugins", "antigravity");
+    const pluginJson = path.join(pluginDir, "plugin.json");
     if (isFile(path.join(assetSkill, "SKILL.md"))) {
       const walker = isFile(distWalker)
         ? distWalker
@@ -44,6 +46,7 @@ function findPackageSources(): {
       return {
         skillDir: assetSkill,
         walkerBundle: walker,
+        pluginDir: isDir(pluginDir) ? pluginDir : null,
         pluginManifest: isFile(pluginJson) ? pluginJson : null,
       };
     }
@@ -53,6 +56,7 @@ function findPackageSources(): {
       return {
         skillDir: root,
         walkerBundle: isFile(walker) ? walker : thisFile,
+        pluginDir: null,
         pluginManifest: null,
       };
     }
@@ -125,23 +129,34 @@ function removePathIfExists(targetPath: string): boolean {
 
 export function cmdInstall(args: {
   target?: string;
+  link?: boolean;
   dryRun?: boolean;
   cleanDuplicates?: boolean;
 }): number {
   const home = os.homedir();
   const targets = resolveTargets(args.target ?? "auto", home);
   const sources = findPackageSources();
+  const modeLabel = args.link ? "symlink" : "copy";
 
-  console.log(`Installing skill-walker for: ${targets.join(", ")}${args.dryRun ? " (dry-run)" : ""}`);
+  console.log(`Installing skill-walker (${modeLabel}) for: ${targets.join(", ")}${args.dryRun ? " (dry-run)" : ""}`);
 
   for (const target of targets) {
     const dest = targetDestination(target, home);
+    const linkSrc = target === "antigravity" ? sources.pluginDir : sources.skillDir;
+
     if (args.dryRun) {
-      console.log(`  [dry-run] ${target} -> ${dest}`);
+      console.log(`  [dry-run] ${target} -> ${dest}${args.link && linkSrc ? ` (symlink -> ${linkSrc})` : ""}`);
       continue;
     }
 
     removePathIfExists(dest);
+    if (args.link && linkSrc) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.symlinkSync(linkSrc, dest, "dir");
+      console.log(`  [linked] ${target} -> ${dest} -> ${linkSrc}`);
+      continue;
+    }
+
     if (target === "antigravity") {
       fs.mkdirSync(dest, { recursive: true });
       const pluginJsonDest = path.join(dest, "plugin.json");

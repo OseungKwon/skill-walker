@@ -23,7 +23,7 @@ Usage:
   skill-walker --version | --help
 
 Commands:
-  install     Install skill-walker into detected agents (agy, claude, codex, shared) (--target, --clean-duplicates)
+  install     Install skill-walker into detected agents (agy, claude, codex, shared) (--target, --link, --clean-duplicates)
   uninstall   Remove installed skill-walker plugin/skills (--target)
   discover    Scan local/project skills for Awake/Heavy/Asleep/Friction sleep diagnosis (--ci, --json, --project, --register)
   doctor      Check Node LTS, CLIs/.app bundles, host agent session, direct APIs, and logs (--json)
@@ -84,11 +84,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       case "install": {
         const { values } = parse({
           target: { type: "string" },
+          link: { type: "boolean" },
           "dry-run": { type: "boolean" },
           "clean-duplicates": { type: "boolean" },
         });
         return cmdInstall({
           target: String(values.target ?? "auto"),
+          link: Boolean(values.link),
           dryRun: Boolean(values["dry-run"]),
           cleanDuplicates: Boolean(values["clean-duplicates"]),
         });
