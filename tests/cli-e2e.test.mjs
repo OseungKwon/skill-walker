@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const WALKER = path.join(ROOT, "dist", "walker.mjs");
+
+function runWalker(args, env = {}) {
+  return spawnSync(process.execPath, [WALKER, ...args], {
+    encoding: "utf-8",
+    env: { ...process.env, ...env },
+  });
+}
+
+function makeTmpDir(prefix = "sw-test-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test("setup, init, list, status, prep, capture, contract, verify, view end-to-end", () => {
+  const tmpHome = makeTmpDir();
+  try {
+    // 1. setup
+    const setup = runWalker(["--home", tmpHome, "setup"]);
+    assert.equal(setup.status, 0, setup.stderr);
+    assert.ok(fs.existsSync(path.join(tmpHome, "walker.yaml")));
+
+    // 2. init
+    const init = runWalker([
+      "--home", tmpHome,
+      "init", "demo-skill",
+      "--kind", "skill",
+      "--description", "Demo skill for testing",
+    ]);
+    assert.equal(init.status, 0, init.stderr);
+    const assetDir = path.join(tmpHome, "assets", "demo-skill");
+    assert.ok(fs.existsSync(path.join(assetDir, "meta.yaml")));
+
+    // 3. list & status
+    const list = runWalker(["--home", tmpHome, "list"]);
+    assert.equal(list.status, 0);
+    assert.match(list.stdout, /demo-skill/);
+
+    const status = runWalker(["--home", tmpHome, "status"]);
+    assert.equal(status.status, 0);
+    assert.match(status.stdout, /demo-skill/);
+
+    // 4. capture (manual + heuristic from-trace)
+    const cap = runWalker([
+      "--home", tmpHome,
+      "capture", "demo-skill",
+      "--input", "format date 2026-12-27",
+      "--expected", "2026/12/27",
+      "--split", "dev",
+    ]);
+    assert.equal(cap.status, 0, cap.stderr);
+
+    const traceFile = path.join(tmpHome, "fail.log");
+    fs.writeFileSync(traceFile, "input: parse yaml\nerror: crashed on colon\n", "utf-8");
+    const capTrace = runWalker([
+      "--home", tmpHome,
+      "capture", "demo-skill",
+      "--from-trace", traceFile,
+      "--split", "dev",
+    ]);
+    assert.equal(capTrace.status, 0, capTrace.stderr);
+
+    // 5. prep removes placeholders when real cases exist
+    const prep = runWalker(["--home", tmpHome, "prep", "demo-skill"]);
+    assert.equal(prep.status, 0, prep.stderr);
+
+    // 6. contract --init --force creates unapproved draft, contract check returns 2 until approved
+    const cInit = runWalker(["--home", tmpHome, "contract", "demo-skill", "--init", "--force"]);
+    assert.equal(cInit.status, 0, cInit.stderr);
+    const reqPath = path.join(assetDir, "requirements.json");
+    assert.ok(fs.existsSync(reqPath));
+    const reqData = JSON.parse(fs.readFileSync(reqPath, "utf-8"));
+    assert.equal(reqData.approved, false);
+
+    const cCheckFail = runWalker(["--home", tmpHome, "contract", "demo-skill"]);
+    assert.equal(cCheckFail.status, 2);
+
+    // Approve contract & scaffold verification
+    reqData.approved = true;
+    reqData.approved_by = "test-human";
+    fs.writeFileSync(reqPath, JSON.stringify(reqData, null, 2), "utf-8");
+
+    const evFile = path.join(tmpHome, "sample-evidence.txt");
+    fs.writeFileSync(evFile, "verified output", "utf-8");
+    const verifyScaffold = runWalker([
+      "--home", tmpHome,
+      "verify", "demo-skill", "champion",
+      "--evidence", evFile,
+    ]);
+    assert.equal(verifyScaffold.status, 2); // scaffold is UNVERIFIED
+    assert.ok(fs.existsSync(path.join(assetDir, "verification", "champion.json")));
+
+    // 7. view --print generates BRIEFING.md with Awake vs Asleep summary
+    const view = runWalker(["--home", tmpHome, "view", "--print"]);
+    assert.equal(view.status, 0, view.stderr);
+    assert.match(view.stdout, /Awake vs Asleep/);
+    assert.match(view.stdout, /Does it beat Bare/);
+    assert.ok(fs.existsSync(path.join(tmpHome, "reports", "BRIEFING.md")));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("discover detects EN/KO trigger collisions, duplicate drift, bloat, sleep states, and CI exit 2", () => {
+  const tmpHome = makeTmpDir();
+  const skillsDirA = path.join(tmpHome, "skills-a");
+  const skillsDirB = path.join(tmpHome, "skills-b");
+  fs.mkdirSync(path.join(skillsDirA, "ui-helper"), { recursive: true });
+  fs.mkdirSync(path.join(skillsDirA, "frontend-guide"), { recursive: true });
+  fs.mkdirSync(path.join(skillsDirA, "bloated-skill"), { recursive: true });
+  fs.mkdirSync(path.join(skillsDirB, "ui-helper"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(skillsDirA, "ui-helper", "SKILL.md"),
+    "---\nname: ui-helper\ndescription: Frontend UI design, layout, typography, and visual dashboard components\n---\n# ui-helper\n",
+    "utf-8",
+  );
+  fs.writeFileSync(
+    path.join(skillsDirA, "frontend-guide", "SKILL.md"),
+    "---\nname: frontend-guide\ndescription: 프론트엔드 디자인 레이아웃 타이포그래피 시각 대시보드 컴포넌트 가이드\n---\n# frontend-guide\n",
+    "utf-8",
+  );
+  fs.writeFileSync(
+    path.join(skillsDirA, "bloated-skill", "SKILL.md"),
+    "---\nname: bloated-skill\ndescription: Small focused helper\n---\n" + "line\n".repeat(260),
+    "utf-8",
+  );
+  // Diverged duplicate copy in skillsDirB
+  fs.writeFileSync(
+    path.join(skillsDirB, "ui-helper", "SKILL.md"),
+    "---\nname: ui-helper\ndescription: Outdated copy\n---\n# ui-helper v0\n",
+    "utf-8",
+  );
+
+  try {
+    const res = runWalker([
+      "--home", tmpHome,
+      "discover",
+      "--path", skillsDirA,
+      "--path", skillsDirB,
+      "--ci",
+      "--fail-on-bloat",
+      "--json",
+    ]);
+    assert.equal(res.status, 2);
+    const data = JSON.parse(res.stdout);
+    assert.ok(data.collisions.length >= 1, "should detect EN/KO collision");
+    assert.equal(data.collisions[0].severity, "high");
+    assert.equal(data.duplicate_copies.length, 1);
+    assert.equal(data.duplicate_copies[0].content_differs, true);
+    assert.equal(data.bloated.length, 1);
+    assert.equal(data.bloated[0].name, "bloated-skill");
+    assert.equal(data.ci.passed, false);
+    assert.ok(data.sleep_diagnosis);
+    assert.ok(data.sleep_diagnosis.counts.friction >= 2);
+    assert.ok(data.sleep_diagnosis.counts.heavy >= 1);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("host-agent delegation mode creates job manifest without terminal CLI and accepts submit/finalize", () => {
+  const tmpHome = makeTmpDir();
+  try {
+    runWalker(["--home", tmpHome, "setup"]);
+    runWalker(["--home", tmpHome, "init", "host-test", "--kind", "skill"]);
+    runWalker([
+      "--home", tmpHome,
+      "capture", "host-test",
+      "--input", "say hello",
+      "--expected", "hello",
+      "--split", "holdout",
+    ]);
+
+    // Simulate Codex Desktop App environment with empty PATH (no CLI binary available)
+    const arena = runWalker(
+      ["--home", tmpHome, "arena", "host-test", "--split", "holdout", "--backend", "host"],
+      { CODEX_APP: "1" },
+    );
+    assert.equal(arena.status, 0, arena.stderr);
+    assert.match(arena.stdout, /\[host-mode\] Created host-agent evaluation job:/);
+
+    const m = /Created host-agent evaluation job:\s*(\S+)/.exec(arena.stdout);
+    assert.ok(m, "job id should be printed");
+    const jobId = m[1];
+
+    const list = runWalker(["--home", tmpHome, "job", "list"]);
+    assert.equal(list.status, 0);
+    assert.match(list.stdout, new RegExp(jobId));
+
+    const show = runWalker(["--home", tmpHome, "job", "show", jobId]);
+    assert.equal(show.status, 0);
+    const job = JSON.parse(show.stdout);
+    assert.ok(job.items.length >= 2);
+
+    // Finalize before submitting should fail with exit 2
+    const earlyFin = runWalker(["--home", tmpHome, "job", "finalize", jobId]);
+    assert.equal(earlyFin.status, 2);
+
+    // Submit all items
+    for (const item of job.items) {
+      const sub = runWalker([
+        "--home", tmpHome,
+        "job", "submit", jobId,
+        "--item", item.item_id,
+        "--output", "hello",
+      ]);
+      assert.equal(sub.status, 0, sub.stderr);
+    }
+
+    const fin = runWalker(["--home", tmpHome, "job", "finalize", jobId]);
+    assert.equal(fin.status, 0, fin.stderr);
+    assert.match(fin.stdout, /Finalized host job/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("promote blocks --apply without valid holdout Arena report and previews diff safely", () => {
+  const tmpHome = makeTmpDir();
+  try {
+    runWalker(["--home", tmpHome, "setup"]);
+    runWalker(["--home", tmpHome, "init", "promo-test", "--kind", "skill"]);
+    const candDir = path.join(tmpHome, "assets", "promo-test", "candidates");
+    fs.mkdirSync(candDir, { recursive: true });
+    fs.writeFileSync(path.join(candDir, "challenger_a.md"), "# promo-test\nLean v2\n", "utf-8");
+
+    const preview = runWalker(["--home", tmpHome, "promote", "promo-test", "challenger_a"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /\[preview\] No files were modified/);
+
+    const blocked = runWalker(["--home", tmpHome, "promote", "promo-test", "challenger_a", "--apply"]);
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /Promotion denied/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

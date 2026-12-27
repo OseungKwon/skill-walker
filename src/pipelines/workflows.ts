@@ -1,0 +1,345 @@
+/**
+ * High-level orchestration workflows: prep, auto, and walk.
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { ContractError, checkContract, loadContract, promotionGate } from "../core/contracts.js";
+import {
+  WALKER_CMD,
+  expandHome,
+  fileSha256,
+  historyId,
+  isDir,
+  isFile,
+  iterAssets,
+  loadJsonState,
+  parseYamlMapping,
+  paths,
+  printTable,
+  resolveChampionPath,
+  saveJsonState,
+  writeHistory,
+} from "../core/workspace.js";
+import { resolveBackend, resolveDefaultCli } from "../adapters/detect.js";
+import { DEFAULT_DISCOVER_DIRS, analyzePortfolio } from "../diagnosis/discover.js";
+import { buildImprovementReport, generateBriefingMarkdown } from "../reports/briefing.js";
+import { candidateEntries, cmdArena } from "./arena.js";
+import { discoverDirsFromConfig, holdoutHealth, registerDiscoveredSkills, registeredAssetMetas } from "./assets.js";
+import { cmdEvolve, cmdRadar, latestRadarPattern } from "./evolution.js";
+import { evaluateFastGate, promotionDecision, resolveGateMode } from "./promotion.js";
+import { cmdVerify } from "./review.js";
+
+const PLACEHOLDER_MARK = "Replace with";
+
+function findLiveSkillFile(name: string): string | null {
+  for (const base of DEFAULT_DISCOVER_DIRS) {
+    const cand = path.join(expandHome(base), name, "SKILL.md");
+    if (isFile(cand)) return cand;
+  }
+  return null;
+}
+
+export function prepAsset(assetDir: string): string[] {
+  const notes: string[] = [];
+  const metaPath = path.join(assetDir, "meta.yaml");
+  const meta = isFile(metaPath) ? parseYamlMapping(metaPath) : {};
+  const entry = path.join(assetDir, String(meta.entry_file ?? "SKILL.md"));
+  const live = findLiveSkillFile(String(meta.name ?? path.basename(assetDir)));
+
+  if (isFile(entry) && fs.statSync(entry).size < 400 && live && fs.statSync(live).size > fs.statSync(entry).size) {
+    fs.writeFileSync(entry, fs.readFileSync(live, "utf-8"), "utf-8");
+    notes.push(`synced stub asset body from live skill file (${live})`);
+  }
+
+  for (const split of ["dev", "holdout"]) {
+    const evalPath = path.join(assetDir, "evals", `${split}.yaml`);
+    if (!isFile(evalPath)) continue;
+    const raw = fs.readFileSync(evalPath, "utf-8");
+    const lines = raw.split(/(?<=\n)/);
+    const header: string[] = [];
+    const blocks: string[][] = [];
+    for (const ln of lines) {
+      if (ln.startsWith("- id:")) blocks.push([ln]);
+      else if (blocks.length > 0) blocks[blocks.length - 1].push(ln);
+      else header.push(ln);
+    }
+    const blockTexts = blocks.map((b) => b.join(""));
+    const real = blockTexts.filter((b) => !b.includes(PLACEHOLDER_MARK));
+    if (real.length > 0 && real.length < blockTexts.length) {
+      fs.writeFileSync(evalPath, header.join("") + real.join(""), "utf-8");
+      notes.push(`${split}: removed ${blockTexts.length - real.length} placeholder case(s) (${real.length} real kept)`);
+    }
+  }
+
+  const reqPath = path.join(assetDir, "requirements.json");
+  if (isFile(reqPath)) {
+    try {
+      if (!JSON.parse(fs.readFileSync(reqPath, "utf-8")).approved) {
+        notes.push("behavior contract unapproved: review and approve draft");
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return notes;
+}
+
+export function cmdPrep(args: { name: string }): number {
+  const assetDir = path.join(paths.assetsDir, args.name);
+  if (!isDir(assetDir)) {
+    console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);
+    return 1;
+  }
+  const notes = prepAsset(assetDir);
+  console.log(`Pre-eval prep: ${args.name}`);
+  for (const n of notes.length > 0 ? notes : ["Nothing to clean up"]) console.log(`  - ${n}`);
+  return 0;
+}
+
+export async function cmdAuto(args: {
+  name: string;
+  mode?: string;
+  tracks?: string;
+  cli?: string;
+  backend?: string;
+  model?: string;
+  effort?: string;
+  skipEvolve?: boolean;
+  skipVerify?: boolean;
+  dryRun?: boolean;
+}): Promise<number> {
+  const assetDir = path.join(paths.assetsDir, args.name);
+  if (!isDir(assetDir)) {
+    console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);
+    return 1;
+  }
+  const metaPath = path.join(assetDir, "meta.yaml");
+  if (!isFile(metaPath)) {
+    console.error(`Error: missing ${metaPath}`);
+    return 1;
+  }
+  const meta = parseYamlMapping(metaPath);
+  const cfg = parseYamlMapping(paths.configPath);
+  const resolved = resolveBackend(cfg, args.backend ?? "", args.cli ?? "");
+  const cliName = resolved.cli ?? resolveDefaultCli(cfg, args.cli ?? "");
+  const model = (args.model || String(cfg.default_model ?? "")).trim();
+  const effort = (args.effort || String(cfg.default_effort ?? "")).trim();
+  const mode = resolveGateMode(meta, args.mode ?? "", "fast");
+  const tracks = args.tracks || "a,b";
+
+  console.log(`Auto pipeline: ${args.name} (mode=${mode}, tracks=${tracks}, backend=${resolved.mode}, cli=${cliName})`);
+  if (args.dryRun) {
+    console.log("\n[dry-run] Pipeline plan verified; no model calls made.");
+    return 0;
+  }
+
+  for (const n of prepAsset(assetDir)) console.log(`  [prep] ${n}`);
+
+  if (!args.skipEvolve) {
+    const rc = await cmdEvolve({
+      name: args.name,
+      tracks,
+      cli: args.cli,
+      backend: args.backend,
+      model,
+      effort,
+      archiveExisting: true,
+    });
+    if (rc !== 0) return rc;
+  }
+
+  const arenaRc = await cmdArena({
+    name: args.name,
+    split: "holdout",
+    cli: args.cli,
+    backend: args.backend,
+    model,
+    effort,
+  });
+  if (arenaRc !== 0) return arenaRc;
+
+  const repPath = path.join(paths.reportsDir, `${args.name}-holdout-${cliName}-result.json`);
+  if (!isFile(repPath)) return 0;
+  const rep = loadJsonState(repPath);
+  const summaries: Array<Record<string, any>> = rep.summaries ?? [];
+  const champRow = summaries.find((s) => s.id === "champion") ?? null;
+  const challengers = summaries.filter((s) => String(s.id ?? "").startsWith("challenger_"));
+  if (challengers.length === 0) {
+    generateBriefingMarkdown();
+    return 0;
+  }
+
+  const best = challengers.sort((a, b) => Number(b.avg_score) - Number(a.avg_score) || Number(a.prompt_chars) - Number(b.prompt_chars))[0];
+  const bestId = String(best.id);
+
+  if (!args.skipVerify && isFile(path.join(assetDir, "requirements.json"))) {
+    const gateOk =
+      mode === "fast"
+        ? evaluateFastGate(champRow, best)[0]
+        : promotionGate({ status: "PASS", reasons: [] }, best, champRow, "holdout").eligible;
+    if (gateOk) {
+      await cmdVerify({
+        name: args.name,
+        candidate: bestId,
+        fromArena: true,
+        cli: args.cli,
+        backend: args.backend,
+        model,
+        effort,
+      });
+    }
+  }
+
+  const champion = resolveChampionPath(assetDir, meta);
+  const candPath = candidateEntries(assetDir)[bestId];
+  const [ok, reason] =
+    champion && candPath
+      ? promotionDecision(rep, assetDir, champion, candPath, bestId, mode)
+      : [false, "Missing Champion or candidate"];
+
+  const imp = buildImprovementReport(args.name, rep, bestId);
+  if (imp) {
+    fs.writeFileSync(path.join(paths.reportsDir, `${args.name}-improvement.md`), imp, "utf-8");
+    console.log(`\n${imp}`);
+  }
+  console.log(`Decision: ${reason}`);
+  if (ok) console.log(`Apply cmd: ${WALKER_CMD} promote ${args.name} ${bestId} --mode ${mode} --apply`);
+  generateBriefingMarkdown();
+  return 0;
+}
+
+function contractFingerprint(assetDir: string): string {
+  const reqPath = path.join(assetDir, "requirements.json");
+  if (!isFile(reqPath)) return "";
+  try {
+    const [, ctx] = loadContract(assetDir);
+    return crypto.createHash("sha256").update(ctx, "utf-8").digest("hex");
+  } catch (err: any) {
+    const msg = err instanceof ContractError ? err.message : String(err);
+    return crypto.createHash("sha256").update(fs.readFileSync(reqPath, "utf-8") + msg, "utf-8").digest("hex");
+  }
+}
+
+export async function cmdWalk(args: {
+  all?: boolean;
+  noDiscover?: boolean;
+  skipRadar?: boolean;
+  arenaOnly?: boolean;
+  tracks?: string;
+  cli?: string;
+  backend?: string;
+  model?: string;
+  effort?: string;
+  staleDays?: number;
+  dryRun?: boolean;
+}): Promise<number> {
+  const cfg = parseYamlMapping(paths.configPath);
+  const resolved = resolveBackend(cfg, args.backend ?? "", args.cli ?? "");
+  const cliName = resolved.cli ?? resolveDefaultCli(cfg, args.cli ?? "");
+  const model = (args.model || String(cfg.default_model ?? "")).trim();
+  const effort = (args.effort || String(cfg.default_effort ?? "")).trim();
+  const staleDays = args.staleDays || Number(cfg.stale_days ?? 14) || 14;
+  const holdoutStaleDays = Number(cfg.holdout_stale_days ?? 30) || 30;
+
+  if (!args.noDiscover) {
+    const portfolio = analyzePortfolio(discoverDirsFromConfig(cfg), registeredAssetMetas());
+    const unreg = portfolio.unregistered ?? [];
+    if (unreg.length > 0) {
+      const added = registerDiscoveredSkills(unreg, Boolean(args.dryRun));
+      if (added.length > 0) {
+        console.log(`${args.dryRun ? "[dry-run] Would auto-register" : "Auto-registered"} (${added.length}): ${added.join(", ")}`);
+      }
+    }
+  }
+
+  const assets = iterAssets();
+  if (assets.length === 0) {
+    console.log(`No registered assets (${paths.assetsDir}).`);
+    return 0;
+  }
+
+  const walkState = loadJsonState(paths.walkStatePath);
+  const assetStates: Record<string, any> = { ...(walkState.assets ?? {}) };
+  const [latestRadarPath] = latestRadarPattern();
+  const latestRadarMtime = latestRadarPath && isFile(latestRadarPath) ? fs.statSync(latestRadarPath).mtimeMs : 0;
+
+  const plan: Array<{ dir: string; reasons: string[]; srcHash: string; devHash: string }> = [];
+  const rows: string[][] = [];
+
+  for (const assetDir of assets) {
+    const name = path.basename(assetDir);
+    const meta = parseYamlMapping(path.join(assetDir, "meta.yaml"));
+    const prev = assetStates[name] ?? {};
+    const champ = resolveChampionPath(assetDir, meta);
+    const srcHash = fileSha256(champ);
+    const devHash = fileSha256(path.join(assetDir, "evals", "dev.yaml"));
+    const reasons: string[] = [];
+
+    if (args.all) reasons.push("forced");
+    const lastVerified = String(meta.last_verified ?? "").trim();
+    if (!lastVerified) {
+      reasons.push("never_verified");
+    } else {
+      const ts = Date.parse(lastVerified);
+      if (Number.isNaN(ts)) reasons.push("invalid_last_verified");
+      else {
+        const ageDays = Math.floor((Date.now() - ts) / 86400000);
+        if (ageDays > staleDays) reasons.push(`stale (${ageDays}d > ${staleDays}d)`);
+      }
+    }
+    if (prev.source_sha256 && srcHash !== prev.source_sha256) reasons.push("source_changed");
+    if (contractFingerprint(assetDir) !== (prev.contract_sha256 ?? "")) reasons.push("requirements_changed");
+    if (prev.dev_sha256 && devHash !== prev.dev_sha256) reasons.push("dev_changed");
+    if (prev.last_walk_at && latestRadarMtime > Date.parse(prev.last_walk_at)) reasons.push("new_radar");
+
+    const hh = holdoutHealth(assetDir, holdoutStaleDays);
+    plan.push({ dir: assetDir, reasons, srcHash, devHash });
+    rows.push([name, String(meta.kind ?? "unknown"), reasons.length > 0 ? "yes" : "-", hh.summary, reasons.join(", ") || "unchanged"]);
+  }
+
+  const dirty = plan.filter((p) => p.reasons.length > 0);
+  console.log(`Walk: home=${paths.homeDir} (backend=${resolved.mode}, stale_days=${staleDays}, mode=${args.all ? "all" : "dirty-only"})`);
+  printTable(["Asset", "Kind", "Walk", "holdout", "Reason"], rows);
+  console.log(`\nQueued: ${dirty.length} / ${plan.length}`);
+
+  if (args.dryRun) {
+    console.log("[dry-run] Walk plan verified; skipped execution.");
+    return 0;
+  }
+
+  const runId = historyId();
+  const nowIso = new Date().toISOString();
+  let failed = false;
+
+  if (!args.skipRadar) {
+    const rc = await cmdRadar({ cli: args.cli, backend: args.backend, model, effort });
+    if (rc !== 0) failed = true;
+  }
+
+  for (const item of dirty) {
+    const name = path.basename(item.dir);
+    let itemFailed = false;
+    if (!args.arenaOnly) {
+      const rc = await cmdEvolve({ name, tracks: args.tracks || "a,b", cli: args.cli, backend: args.backend, model, effort, archiveExisting: true });
+      if (rc !== 0) itemFailed = true;
+    }
+    const arenaRc = await cmdArena({ name, split: "holdout", cli: args.cli, backend: args.backend, model, effort });
+    if (arenaRc !== 0) itemFailed = true;
+    if (!itemFailed) {
+      assetStates[name] = {
+        source_sha256: item.srcHash,
+        dev_sha256: item.devHash,
+        contract_sha256: contractFingerprint(item.dir),
+        last_walk_at: nowIso,
+      };
+    } else {
+      failed = true;
+    }
+  }
+
+  writeHistory("walk", runId, { run_id: runId, started_at: nowIso, status: failed ? "failed" : "succeeded", queued: dirty.length });
+  saveJsonState(paths.walkStatePath, { ...walkState, assets: assetStates, last_walk_at: nowIso });
+  generateBriefingMarkdown();
+  return failed ? 1 : 0;
+}

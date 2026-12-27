@@ -1,0 +1,276 @@
+/**
+ * Promotion preview, fail-closed gate re-evaluation, unified diff, and backup-protected apply.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { checkContract, gatesMarkdown, promotionGate } from "../core/contracts.js";
+import { MANIFEST, bundleFiles, bundleHashes, installBundle } from "../core/packages.js";
+import {
+  WALKER_CMD,
+  historyId,
+  isDir,
+  isFile,
+  loadJsonState,
+  parseYamlMapping,
+  paths,
+  resolveChampionPath,
+  writeHistory,
+} from "../core/workspace.js";
+import { promotionInputs } from "./arena.js";
+
+export function findLatestHoldoutReport(assetName: string): string | null {
+  if (!isDir(paths.reportsDir)) return null;
+  const prefix = `${assetName}-holdout-`;
+  const suffix = "-result.json";
+  const matches = fs
+    .readdirSync(paths.reportsDir)
+    .filter((f) => f.startsWith(prefix) && f.endsWith(suffix))
+    .map((f) => path.join(paths.reportsDir, f))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return matches[0] ?? null;
+}
+
+export function resolveGateMode(meta: Record<string, any>, explicit = "", def = "strict"): "fast" | "strict" {
+  const m = explicit.trim().toLowerCase();
+  if (m === "fast" || m === "strict") return m;
+  const mm = String(meta.mode ?? "").trim().toLowerCase();
+  if (mm === "fast" || mm === "strict") return mm;
+  return def as "fast" | "strict";
+}
+
+export function evaluateFastGate(
+  champRow: Record<string, any> | null,
+  candRow: Record<string, any> | null,
+  contractStatus = "UNVERIFIED",
+): [boolean, string, string[]] {
+  const badges: string[] = [];
+  if (!champRow || !candRow) return [false, "Missing Champion or candidate holdout scorecard", badges];
+  const total = Number(candRow.total ?? 0);
+  const passed = Number(candRow.passed ?? 0);
+  const errors = Number(candRow.errors ?? 0);
+  if (total <= 0) return [false, "Holdout report has 0 evaluated cases", badges];
+  if (errors > 0) return [false, `Candidate had ${errors} execution error(s)`, badges];
+  if (passed < total) return [false, `Candidate passed ${passed}/${total} holdout cases (regression)`, badges];
+  const cScore = Number(champRow.avg_score ?? 0);
+  const tScore = Number(candRow.avg_score ?? 0);
+  const cChars = Number(champRow.prompt_chars ?? 0);
+  const tChars = Number(candRow.prompt_chars ?? 0);
+  if (tScore < cScore) return [false, `Score regression (${tScore.toFixed(1)} < Champion ${cScore.toFixed(1)})`, badges];
+  if (tScore === cScore && cChars > 0 && tChars > cChars) {
+    return [false, `No score gain and longer prompt (${tChars} > ${cChars} chars)`, badges];
+  }
+  if (!candRow.budget_verified || !champRow.budget_verified) badges.push("estimated budget counters");
+  if (contractStatus !== "PASS") badges.push(`contract ${contractStatus}`);
+  if (total < 5) badges.push(`small holdout sample (${total})`);
+  let reason = "PASS (fast mode: no holdout regression or errors)";
+  if (badges.length > 0) reason += ` · warnings: ${badges.join(", ")}`;
+  return [true, reason, badges];
+}
+
+export function promotionDecision(
+  report: Record<string, any>,
+  assetDir: string,
+  champion: string,
+  candidate: string,
+  candidateId: string,
+  mode: "fast" | "strict",
+  contractCheck?: Record<string, any>,
+): [boolean, string, string[]] {
+  if (report.asset !== path.basename(assetDir) || report.split !== "holdout") {
+    return [false, "No current gated holdout Arena report", []];
+  }
+  const evidence = report.evaluation ?? {};
+  const binding = evidence.promotion_inputs;
+  const suite = path.join(assetDir, "evals", "holdout.yaml");
+  if (binding) {
+    const bundles = evidence.bundles ?? {};
+    if (
+      evidence.inputs_changed ||
+      !isFile(suite) ||
+      JSON.stringify(binding) !== JSON.stringify(promotionInputs(assetDir, suite)) ||
+      JSON.stringify(bundles.champion) !== JSON.stringify(bundleHashes(champion)) ||
+      JSON.stringify(bundles[candidateId]) !== JSON.stringify(bundleHashes(candidate))
+    ) {
+      return [false, "Arena inputs changed; rerun Arena", []];
+    }
+  } else {
+    return [false, "Arena input binding missing; rerun Arena", []];
+  }
+
+  const check = contractCheck ?? checkContract(assetDir, candidate, champion);
+  const summaries: Array<Record<string, any>> = report.summaries ?? [];
+  const champRow = summaries.find((r) => r.id === "champion") ?? null;
+  const candRow = summaries.find((r) => r.id === candidateId) ?? null;
+
+  if (mode === "fast") {
+    return evaluateFastGate(champRow, candRow, check.status);
+  }
+  const fresh = promotionGate(check, candRow, champRow, "holdout");
+  const recorded = (report.promotion_gates ?? {})[candidateId] ?? {};
+  if (!fresh.eligible) return [false, (fresh.reasons ?? []).join("; "), []];
+  if (!fresh.snapshot || JSON.stringify(recorded.snapshot) !== JSON.stringify(fresh.snapshot)) {
+    return [false, "Arena input binding missing or stale; rerun Arena", []];
+  }
+  return [true, "PASS (current verified evidence + matching gated holdout Arena)", []];
+}
+
+function simpleUnifiedDiff(before: string, after: string, fromName: string, toName: string): string[] {
+  if (before === after) return [];
+  const a = before.split(/\r?\n/);
+  const b = after.split(/\r?\n/);
+  const lines = [`--- ${fromName}`, `+++ ${toName}`];
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (a[i] === b[i]) continue;
+    if (i < a.length) lines.push(`-${a[i]}`);
+    if (i < b.length) lines.push(`+${b[i]}`);
+  }
+  return lines;
+}
+
+function updateLastVerified(metaPath: string, isoDate: string): void {
+  const text = fs.readFileSync(metaPath, "utf-8");
+  const updated = /^last_verified:.*$/m.test(text)
+    ? text.replace(/^last_verified:.*$/m, `last_verified: "${isoDate}"`)
+    : `${text.trimEnd()}\nlast_verified: "${isoDate}"\n`;
+  fs.writeFileSync(metaPath, updated, "utf-8");
+}
+
+export function cmdPromote(args: {
+  name: string;
+  candidate: string;
+  mode?: string;
+  apply?: boolean;
+  fullDiff?: boolean;
+  onRefresh?: () => void;
+}): number {
+  const assetDir = path.join(paths.assetsDir, args.name);
+  if (!isDir(assetDir)) {
+    console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);
+    return 1;
+  }
+  const metaPath = path.join(assetDir, "meta.yaml");
+  if (!isFile(metaPath)) {
+    console.error(`Error: missing ${metaPath}`);
+    return 1;
+  }
+  const meta = parseYamlMapping(metaPath);
+  const championPath = resolveChampionPath(assetDir, meta);
+  if (!championPath) {
+    console.error(`Error: Champion file not found for '${args.name}'`);
+    return 1;
+  }
+
+  const rawCand = args.candidate.trim();
+  if (!/^challenger_[a-z0-9_-]+(?:\.md)?$/.test(rawCand)) {
+    console.error("Error: expected a local challenger_<name> candidate");
+    return 1;
+  }
+  const candId = rawCand.endsWith(".md") ? rawCand.slice(0, -3) : rawCand;
+  const pkgEntry = path.join(assetDir, "candidates", candId, "SKILL.md");
+  const fileEntry = path.join(assetDir, "candidates", `${candId}.md`);
+  const candPath = isFile(pkgEntry) ? pkgEntry : fileEntry;
+  if (!isFile(candPath)) {
+    console.error(`Error: candidate file not found: ${candPath}`);
+    return 1;
+  }
+
+  const champText = fs.readFileSync(championPath, "utf-8");
+  const candText = fs.readFileSync(candPath, "utf-8");
+  const deltaPct = champText.length > 0 ? ((candText.length - champText.length) / champText.length) * 100 : 0;
+
+  console.log(`Promotion preview: ${args.name} <- ${candId}`);
+  console.log(`  Champion : ${championPath} (${champText.split(/\r?\n/).length} lines / ${champText.length} chars)`);
+  console.log(
+    `  Candidate: ${candPath} (${candText.split(/\r?\n/).length} lines / ${candText.length} chars, ${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%)`,
+  );
+
+  const mode = resolveGateMode(meta, args.mode ?? "", "strict");
+  const contractCheck = checkContract(assetDir, candPath, championPath);
+  let applyAllowed = false;
+  let gateReason = "No current gated holdout Arena report";
+  const latestReport = findLatestHoldoutReport(args.name);
+  let rep: Record<string, any> = {};
+
+  if (latestReport) {
+    rep = loadJsonState(latestReport);
+    console.log(`  Mode     : ${mode}`);
+    console.log(`  Report   : ${path.basename(latestReport)}`);
+    const [ok, reason] = promotionDecision(rep, assetDir, championPath, candPath, candId, mode, contractCheck);
+    applyAllowed = ok;
+    gateReason = reason;
+  } else {
+    console.log("  Report   : none (run arena --split holdout first)");
+  }
+
+  console.log(`  Gate     : ${gateReason}`);
+  console.log(gatesMarkdown({ [candId]: { ...contractCheck, eligible: applyAllowed } }));
+
+  const beforeFiles = bundleFiles(championPath);
+  let afterFiles = bundleFiles(candPath);
+  if (!(MANIFEST in afterFiles)) {
+    afterFiles = { [path.basename(championPath)]: fs.readFileSync(candPath) };
+  }
+  const diffLines: string[] = [];
+  for (const name of Array.from(new Set([...Object.keys(beforeFiles), ...Object.keys(afterFiles)])).sort()) {
+    diffLines.push(
+      ...simpleUnifiedDiff(
+        (beforeFiles[name] ?? Buffer.alloc(0)).toString("utf-8"),
+        (afterFiles[name] ?? Buffer.alloc(0)).toString("utf-8"),
+        `champion/${name}`,
+        `${candId}/${name}`,
+      ),
+    );
+  }
+  console.log("\n--- Changes (diff) ---");
+  const maxLines = args.fullDiff ? diffLines.length : 80;
+  for (const ln of diffLines.slice(0, maxLines)) console.log(ln);
+  if (!args.fullDiff && diffLines.length > maxLines) {
+    console.log(`... (${diffLines.length - maxLines} more lines; use --full-diff to view all)`);
+  }
+
+  if (!args.apply) {
+    const modeFlag = mode === "fast" ? " --mode fast" : "";
+    console.log("\n[preview] No files were modified.");
+    console.log(`Back up and apply: ${WALKER_CMD} promote ${args.name} ${candId}${modeFlag} --apply`);
+    return 0;
+  }
+
+  if (!applyAllowed) {
+    console.error(`\n[blocked] Promotion denied: ${gateReason}`);
+    return 2;
+  }
+
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "");
+  const backupDir = path.join(paths.backupsDir, args.name);
+  fs.mkdirSync(backupDir, { recursive: true });
+  const backupPath = path.join(backupDir, `${stamp}-${path.basename(championPath)}`);
+  fs.copyFileSync(championPath, backupPath);
+
+  if (isFile(path.join(path.dirname(candPath), MANIFEST))) {
+    const pkgBackup = path.join(backupDir, `${stamp}-package`);
+    installBundle(candPath, championPath, pkgBackup);
+  } else {
+    if (fs.existsSync(path.join(path.dirname(championPath), MANIFEST))) {
+      throw new Error("A packaged Champion requires a packaged challenger");
+    }
+    fs.writeFileSync(championPath, candText, "utf-8");
+  }
+
+  updateLastVerified(metaPath, new Date().toISOString().slice(0, 10));
+  const eventId = historyId();
+  writeHistory("promotion", eventId, {
+    run_id: eventId,
+    generated_at: new Date().toISOString(),
+    asset: args.name,
+    candidate: candId,
+    arena_run_id: rep.run_id ?? "",
+    before: contractCheck.snapshot?.champion_bundle_sha256,
+    after: bundleHashes(championPath),
+  });
+  args.onRefresh?.();
+
+  console.log(`\n[promoted] Applied ${candId} -> ${championPath}`);
+  console.log(`  Backup   : ${backupPath}`);
+  return 0;
+}

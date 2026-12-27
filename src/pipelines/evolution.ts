@@ -1,0 +1,226 @@
+/**
+ * Evolution tracks (Track A: incremental diet, Track B: scripts/ redesign, Track C: critic) & Radar.
+ * Strictly isolates evals/holdout.yaml — never reads holdout during evolution.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { loadContract } from "../core/contracts.js";
+import { writeGeneratedBundle } from "../core/packages.js";
+import {
+  isDir,
+  isFile,
+  parseEvalCasesYaml,
+  parseYamlMapping,
+  paths,
+  resolveChampionPath,
+} from "../core/workspace.js";
+import { resolveBackend, resolveDefaultCli } from "../adapters/detect.js";
+import { runModelPrompt } from "../adapters/runner.js";
+
+export function latestRadarPattern(): [string | null, string] {
+  if (!isDir(paths.radarPatternsDir)) return [null, ""];
+  const files = fs
+    .readdirSync(paths.radarPatternsDir)
+    .filter((f) => f.endsWith(".md"))
+    .sort();
+  if (files.length === 0) return [null, ""];
+  const latest = path.join(paths.radarPatternsDir, files[files.length - 1]);
+  return [latest, fs.readFileSync(latest, "utf-8")];
+}
+
+export async function cmdEvolve(args: {
+  name: string;
+  tracks?: string;
+  cli?: string;
+  backend?: string;
+  model?: string;
+  effort?: string;
+  archiveExisting?: boolean;
+  dryRun?: boolean;
+}): Promise<number> {
+  const assetDir = path.join(paths.assetsDir, args.name);
+  if (!isDir(assetDir)) {
+    console.error(`Error: asset '${args.name}' not found (${paths.assetsDir})`);
+    return 1;
+  }
+  const meta = parseYamlMapping(path.join(assetDir, "meta.yaml"));
+  const championPath = resolveChampionPath(assetDir, meta);
+  if (!championPath) {
+    console.error(`Error: Champion not found for '${args.name}'`);
+    return 1;
+  }
+  const cfg = parseYamlMapping(paths.configPath);
+  const resolved = resolveBackend(cfg, args.backend ?? "", args.cli ?? "");
+  const cliName = resolved.cli ?? resolveDefaultCli(cfg, args.cli ?? "");
+  const model = (args.model || String(cfg.default_model ?? "")).trim();
+  const effort = (args.effort || String(cfg.default_effort ?? "")).trim();
+  const tracks = (args.tracks || "a,b")
+    .split(",")
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t === "a" || t === "b");
+
+  console.log(`Evolve [${args.name}] tracks=${tracks.join(",")} backend=${resolved.mode} (${cliName})`);
+  if (args.dryRun) {
+    console.log("[dry-run] Would generate candidates from Champion + dev.yaml (holdout strictly excluded).");
+    return 0;
+  }
+
+  const championText = fs.readFileSync(championPath, "utf-8");
+  const devCases = parseEvalCasesYaml(path.join(assetDir, "evals", "dev.yaml"));
+  let contractCtx = "";
+  try {
+    const [, ctx] = loadContract(assetDir);
+    contractCtx = ctx;
+  } catch {
+    // optional during draft evolution
+  }
+
+  const candDir = path.join(assetDir, "candidates");
+  fs.mkdirSync(candDir, { recursive: true });
+  const devSnippet = JSON.stringify(devCases.slice(0, 10), null, 2);
+
+  for (const track of tracks) {
+    const candId = track === "a" ? "challenger_a" : "challenger_b";
+    if (args.archiveExisting) {
+      const prevDir = path.join(candDir, candId);
+      if (fs.existsSync(prevDir)) {
+        const archive = path.join(candDir, "_archive", `${candId}-${Date.now()}`);
+        fs.mkdirSync(path.dirname(archive), { recursive: true });
+        fs.renameSync(prevDir, archive);
+      }
+    }
+
+    const goal =
+      track === "a"
+        ? "Track A (Incremental Diet): trim redundant prose, keep sharp trigger boundaries, preserve all required behaviors."
+        : "Track B (Code-First Redesign): move deterministic logic (validation, parsing, formatting) into scripts/ and keep SKILL.md minimal.";
+
+    const prompt =
+      `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).\n` +
+      `Goal: ${goal}\n` +
+      `Respond with RAW JSON ONLY matching:\n` +
+      `{"schema_version": 1, "files": {"SKILL.md": "...", "scripts/helper.mjs": "... (optional)"}}\n\n` +
+      `## Current Champion\n${championText}\n\n` +
+      `## Dev Examples (holdout is strictly excluded)\n${devSnippet}\n\n` +
+      (contractCtx ? `## Behavior Contract\n${contractCtx}\n` : "");
+
+    console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
+    const { result } = await runModelPrompt(cfg, {
+      backend: args.backend,
+      cli: args.cli,
+      prompt,
+      timeoutSec: 180,
+      isolated: true,
+      model,
+      effort,
+      allowTools: false,
+    });
+
+    let raw = result.text.trim();
+    if (raw.startsWith("```")) {
+      raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+    }
+    const targetDir = path.join(candDir, candId);
+    if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
+    try {
+      const written = writeGeneratedBundle(raw, targetDir);
+      console.log(`  Wrote bundle: ${written}`);
+    } catch {
+      const mdOut = path.join(candDir, `${candId}.md`);
+      fs.writeFileSync(mdOut, raw + "\n", "utf-8");
+      console.log(`  Wrote candidate markdown: ${mdOut}`);
+    }
+  }
+  return 0;
+}
+
+export async function cmdCritic(args: {
+  name: string;
+  cli?: string;
+  backend?: string;
+  model?: string;
+  effort?: string;
+  dryRun?: boolean;
+}): Promise<number> {
+  const assetDir = path.join(paths.assetsDir, args.name);
+  if (!isDir(assetDir)) {
+    console.error(`Error: asset '${args.name}' not found`);
+    return 1;
+  }
+  const meta = parseYamlMapping(path.join(assetDir, "meta.yaml"));
+  const championPath = resolveChampionPath(assetDir, meta);
+  if (!championPath) {
+    console.error(`Error: Champion not found for '${args.name}'`);
+    return 1;
+  }
+  const cfg = parseYamlMapping(paths.configPath);
+  const resolved = resolveBackend(cfg, args.backend ?? "", args.cli ?? "");
+
+  console.log(`Track C Design Critique [${args.name}] backend=${resolved.mode}`);
+  if (args.dryRun) {
+    console.log("[dry-run] Would critique Champion design (holdout excluded).");
+    return 0;
+  }
+
+  const championText = fs.readFileSync(championPath, "utf-8");
+  const prompt =
+    "You are a ruthless AI harness critic applying the Great Sleep principle.\n" +
+    "Critique this skill: what parts are obsolete on modern frontier models, what should be deleted, and what deterministic logic should move to scripts/?\n\n" +
+    `## Skill (${args.name})\n${championText}\n`;
+
+  const { result } = await runModelPrompt(cfg, {
+    backend: args.backend,
+    cli: args.cli,
+    prompt,
+    timeoutSec: 120,
+    isolated: true,
+    model: (args.model || String(cfg.default_model ?? "")).trim(),
+    effort: (args.effort || String(cfg.default_effort ?? "")).trim(),
+    allowTools: false,
+  });
+
+  fs.mkdirSync(paths.reportsDir, { recursive: true });
+  const outPath = path.join(paths.reportsDir, `${args.name}-critic-${new Date().toISOString().slice(0, 10)}.md`);
+  fs.writeFileSync(outPath, result.text + "\n", "utf-8");
+  console.log(`Saved design critique: ${outPath}`);
+  return 0;
+}
+
+export async function cmdRadar(args: {
+  cli?: string;
+  backend?: string;
+  model?: string;
+  effort?: string;
+  topic?: string;
+  dryRun?: boolean;
+}): Promise<number> {
+  const cfg = parseYamlMapping(paths.configPath);
+  const resolved = resolveBackend(cfg, args.backend ?? "", args.cli ?? "");
+  const topic = (args.topic || "agent harness simplification and skill pruning").trim();
+  console.log(`Radar [${topic}] backend=${resolved.mode}`);
+  if (args.dryRun) {
+    console.log("[dry-run] Would update radar pattern card.");
+    return 0;
+  }
+
+  const prompt =
+    `Summarize concise, actionable 2026 best practices for: ${topic}.\n` +
+    "Focus on what prompt patterns modern models no longer need, and what deterministic guardrails still matter.\n";
+
+  const { result } = await runModelPrompt(cfg, {
+    backend: args.backend,
+    cli: args.cli,
+    prompt,
+    timeoutSec: 120,
+    isolated: true,
+    model: (args.model || String(cfg.default_model ?? "")).trim(),
+    effort: (args.effort || String(cfg.default_effort ?? "")).trim(),
+    allowTools: false,
+  });
+
+  fs.mkdirSync(paths.radarPatternsDir, { recursive: true });
+  const cardPath = path.join(paths.radarPatternsDir, `${new Date().toISOString().slice(0, 10)}.md`);
+  fs.writeFileSync(cardPath, `# Radar Pattern Card (${new Date().toISOString().slice(0, 10)})\n\nTopic: ${topic}\n\n${result.text}\n`, "utf-8");
+  console.log(`Saved radar card: ${cardPath}`);
+  return 0;
+}

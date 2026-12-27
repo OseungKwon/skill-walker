@@ -1,0 +1,31 @@
+{
+  "name": "skill-walker",
+  "version": "2.0.0",
+  "description": "don't sleep. use skill-walker. Keep your evals. Delete your prompts.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "skill-walker": "./dist/walker.mjs"
+  },
+  "files": [
+    "dist/walker.mjs",
+    "assets/skill-walker/SKILL.md",
+    "assets/skill-walker/references",
+    "assets/skill-walker/templates",
+    "README.md",
+    "README.ko.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0",
+    "yaml": "^2.7.0"
+  }
+}

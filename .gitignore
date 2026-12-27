@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 node_modules/
+.tsc-out/
 .promptfoo/
 .env
 .DS_Store
