@@ -13,23 +13,32 @@ AI 모델이 빠르게 좋아지면서, 예전 모델의 부족한 점을 보완
   <img alt="skill-walker architecture diagram" src="docs/architecture-light.png">
 </picture>
 
-## 빠른 시작
+## 빠른 설치 및 시작
 
-**Node.js 22+** 환경이라면 별도 설치나 원격 서버 없이 `npx` 한 줄로 바로 실행할 수 있습니다.
+**Node.js 22+** 환경이라면 별도 설정이나 원격 서버 없이 아래 명령으로 바로 설치하고 실행할 수 있습니다.
+
+### 빠른 설치
 
 ```bash
-# 1. 설치된 에이전트(Antigravity · Claude Code · Codex)에 한 번에 등록
-npx skill-walker install
+# 설치된 에이전트(Antigravity · Claude Code · Codex)에 한 번에 등록
+npx skill-walker install --clean-duplicates
 
-# 2. 내 컴퓨터에 설치된 스킬 바로 점검 (AI 호출 없음)
+# (선택) 터미널에서 skill-walker 명령을 바로 쓰고 싶다면 전역 설치
+npm install -g skill-walker
+```
+
+`npx skill-walker install`은 컴퓨터에 설치된 Antigravity(`~/.gemini/config/plugins/skill-walker`), Claude Code(`~/.claude/skills/skill-walker`), Codex(`~/.codex/skills/skill-walker`)를 자동으로 감지해 각 도구가 읽는 위치에 중복 없이 등록합니다 (`--target agy,claude,codex`, `uninstall` 지원).
+
+### 빠른 시작
+
+```bash
+# 1. 내 컴퓨터에 설치된 스킬 바로 점검 (AI 호출 없음)
 npx skill-walker discover
 
-# 3. 실행 환경 확인 및 ~/.skill-walker 브리핑 생성
+# 2. 실행 환경 확인 및 ~/.skill-walker 브리핑 생성
 npx skill-walker doctor
 npx skill-walker setup && npx skill-walker discover --register && npx skill-walker view --print
 ```
-
-`npx skill-walker install`은 컴퓨터에 설치된 Antigravity(`~/.gemini/config/plugins/skill-walker`), Claude Code(`~/.claude/skills/skill-walker`), Codex(`~/.codex/skills/skill-walker`)를 자동으로 감지해 각 도구가 읽는 위치에 중복 없이 한 번에 등록합니다(`--target agy,claude,codex`, `--clean-duplicates`, `uninstall` 지원). 자주 쓰신다면 `npm install -g skill-walker`로 전역 설치해 사용할 수도 있습니다.
 
 ---
 

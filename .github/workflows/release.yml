@@ -52,7 +52,7 @@ jobs:
       - name: Smoke-test packed npm tarball
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          TARBALL=$(npm pack --silent)
+          TARBALL=$(npm pack --silent | tail -n 1)
           TMP_DIR=$(mktemp -d)
           tar -xzf "$TARBALL" -C "$TMP_DIR"
           ACTUAL_VERSION=$(node "$TMP_DIR/package/dist/walker.mjs" --version)

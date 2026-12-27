@@ -13,23 +13,32 @@ Skills and rules written to work around older models tend to outlive their usefu
   <img alt="skill-walker architecture diagram" src="docs/architecture-light.png">
 </picture>
 
-## Quickstart
+## Quick Install & Start
 
 Requires **Node.js 22+**. Everything runs locally with zero runtime dependencies and no remote server.
 
-```bash
-# 1. Install into detected agents (Antigravity, Claude Code, Codex) in one command
-npx skill-walker install
+### Quick Install
 
-# 2. Scan your installed skills (0 LLM calls)
+```bash
+# Install into detected agents (Antigravity, Claude Code, Codex) in one command
+npx skill-walker install --clean-duplicates
+
+# (Optional) Install CLI globally
+npm install -g skill-walker
+```
+
+`npx skill-walker install` detects installed Antigravity (`~/.gemini/config/plugins/skill-walker`), Claude Code (`~/.claude/skills/skill-walker`), and Codex (`~/.codex/skills/skill-walker`) setups and installs the right native bundle without duplicates (`--target agy,claude,codex` and `uninstall` supported).
+
+### Quickstart
+
+```bash
+# 1. Scan your installed skills (0 LLM calls)
 npx skill-walker discover
 
-# 3. Check environment and generate ~/.skill-walker/reports/BRIEFING.md
+# 2. Check environment and generate ~/.skill-walker/reports/BRIEFING.md
 npx skill-walker doctor
 npx skill-walker setup && npx skill-walker discover --register && npx skill-walker view --print
 ```
-
-`npx skill-walker install` detects installed Antigravity (`~/.gemini/config/plugins/skill-walker`), Claude Code (`~/.claude/skills/skill-walker`), and Codex (`~/.codex/skills/skill-walker`) setups and installs the right native bundle without duplicates (`--target agy,claude,codex`, `--clean-duplicates`, and `uninstall` supported). For frequent CLI use, you can also install globally with `npm install -g skill-walker`.
 
 ---
 
