@@ -75,6 +75,58 @@ export function loadHostJob(jobId: string): HostJobManifest | null {
   return { kind: "arena", ...data } as HostJobManifest;
 }
 
+export interface HostJobSubmission {
+  item_id: string;
+  output?: string;
+  elapsed_sec?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  score?: number;
+  pass?: boolean;
+  reason?: string;
+  error?: string;
+}
+
+function applySubmission(job: HostJobManifest, entry: HostJobSubmission): void {
+  const item = job.items.find((i) => i.item_id === entry.item_id);
+  if (!item) throw new Error(`Item '${entry.item_id}' not found in job '${job.job_id}'`);
+
+  if (entry.error) {
+    item.status = "error";
+    item.error = entry.error;
+    return;
+  }
+
+  const output = String(entry.output ?? "");
+  item.status = "completed";
+  item.output = output;
+  item.elapsed_sec = entry.elapsed_sec ?? 1.0;
+  if (typeof entry.score === "number" && Number.isFinite(entry.score)) {
+    item.score = Math.max(0, Math.min(100, entry.score));
+  }
+  if (typeof entry.pass === "boolean") {
+    item.pass = entry.pass;
+  } else if (typeof item.score === "number") {
+    item.pass = item.score >= 70;
+  }
+  if (entry.reason) {
+    item.reason = entry.reason;
+  }
+  item.usage =
+    typeof entry.input_tokens === "number" && typeof entry.output_tokens === "number"
+      ? {
+          input_tokens: entry.input_tokens,
+          cached_tokens: 0,
+          output_tokens: entry.output_tokens,
+          cost_usd: 0,
+          estimated: false,
+          model: job.host_agent,
+          tool_calls: 0,
+          model_calls: 1,
+        }
+      : estimateUsageFromChars(item.prompt, output);
+}
+
 export function submitHostJobItem(
   jobId: string,
   itemId: string,
@@ -91,42 +143,31 @@ export function submitHostJobItem(
 ): HostJobManifest {
   const job = loadHostJob(jobId);
   if (!job) throw new Error(`Host job not found: ${jobId}`);
-  const item = job.items.find((i) => i.item_id === itemId);
-  if (!item) throw new Error(`Item '${itemId}' not found in job '${jobId}'`);
-
-  if (options.error) {
-    item.status = "error";
-    item.error = options.error;
-  } else {
-    item.status = "completed";
-    item.output = output;
-    item.elapsed_sec = options.elapsedSec ?? 1.0;
-    if (typeof options.score === "number" && Number.isFinite(options.score)) {
-      item.score = Math.max(0, Math.min(100, options.score));
-    }
-    if (typeof options.pass === "boolean") {
-      item.pass = options.pass;
-    } else if (typeof item.score === "number") {
-      item.pass = item.score >= 70;
-    }
-    if (options.reason) {
-      item.reason = options.reason;
-    }
-    item.usage =
-      typeof options.inputTokens === "number" && typeof options.outputTokens === "number"
-        ? {
-            input_tokens: options.inputTokens,
-            cached_tokens: 0,
-            output_tokens: options.outputTokens,
-            cost_usd: 0,
-            estimated: false,
-            model: job.host_agent,
-            tool_calls: 0,
-            model_calls: 1,
-          }
-        : estimateUsageFromChars(item.prompt, output);
+  applySubmission(job, {
+    item_id: itemId,
+    output,
+    elapsed_sec: options.elapsedSec,
+    input_tokens: options.inputTokens,
+    output_tokens: options.outputTokens,
+    score: options.score,
+    pass: options.pass,
+    reason: options.reason,
+    error: options.error,
+  });
+  if (job.items.every((i) => i.status !== "pending")) {
+    job.status = "completed";
   }
+  const jobPath = path.join(paths.jobsDir, `${jobId}.json`);
+  writeJsonAtomically(jobPath, job);
+  return job;
+}
 
+export function submitHostJobBatch(jobId: string, entries: HostJobSubmission[]): HostJobManifest {
+  const job = loadHostJob(jobId);
+  if (!job) throw new Error(`Host job not found: ${jobId}`);
+  for (const entry of entries) {
+    applySubmission(job, entry);
+  }
   if (job.items.every((i) => i.status !== "pending")) {
     job.status = "completed";
   }

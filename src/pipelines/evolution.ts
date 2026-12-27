@@ -115,45 +115,48 @@ export async function cmdEvolve(args: {
     return 0;
   }
 
-  for (const track of tracks) {
-    const candId = track === "a" ? "challenger_a" : "challenger_b";
-    if (args.archiveExisting) {
-      const prevDir = path.join(candDir, candId);
-      if (fs.existsSync(prevDir)) {
-        const archive = path.join(candDir, "_archive", `${candId}-${Date.now()}`);
-        fs.mkdirSync(path.dirname(archive), { recursive: true });
-        fs.renameSync(prevDir, archive);
+  await Promise.all(
+    tracks.map(async (track) => {
+      const candId = track === "a" ? "challenger_a" : "challenger_b";
+      if (args.archiveExisting) {
+        const prevDir = path.join(candDir, candId);
+        if (fs.existsSync(prevDir)) {
+          const archive = path.join(candDir, "_archive", `${candId}-${Date.now()}`);
+          fs.mkdirSync(path.dirname(archive), { recursive: true });
+          fs.renameSync(prevDir, archive);
+        }
       }
-    }
 
-    const prompt = buildTrackPrompt(track);
-    console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
-    const { result } = await runModelPrompt(cfg, {
-      backend: args.backend,
-      cli: args.cli,
-      prompt,
-      timeoutSec: 180,
-      isolated: true,
-      model,
-      effort,
-      allowTools: false,
-    });
+      const prompt = buildTrackPrompt(track);
+      console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
+      const { result } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: args.cli,
+        resolved,
+        prompt,
+        timeoutSec: 180,
+        isolated: true,
+        model,
+        effort,
+        allowTools: false,
+      });
 
-    let raw = result.text.trim();
-    if (raw.startsWith("```")) {
-      raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
-    }
-    const targetDir = path.join(candDir, candId);
-    if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
-    try {
-      const written = writeGeneratedBundle(raw, targetDir);
-      console.log(`  Wrote bundle: ${written}`);
-    } catch {
-      const mdOut = path.join(candDir, `${candId}.md`);
-      fs.writeFileSync(mdOut, raw + "\n", "utf-8");
-      console.log(`  Wrote candidate markdown: ${mdOut}`);
-    }
-  }
+      let raw = result.text.trim();
+      if (raw.startsWith("```")) {
+        raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+      }
+      const targetDir = path.join(candDir, candId);
+      if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
+      try {
+        const written = writeGeneratedBundle(raw, targetDir);
+        console.log(`  Wrote bundle: ${written}`);
+      } catch {
+        const mdOut = path.join(candDir, `${candId}.md`);
+        fs.writeFileSync(mdOut, raw + "\n", "utf-8");
+        console.log(`  Wrote candidate markdown: ${mdOut}`);
+      }
+    }),
+  );
 
   if (args.runArena) {
     return await cmdArena({

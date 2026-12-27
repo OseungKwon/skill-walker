@@ -373,31 +373,40 @@ export async function cmdWalk(args: {
   const nowIso = new Date().toISOString();
   let failed = false;
 
-  if (!args.skipRadar) {
-    const rc = await cmdRadar({ cli: args.cli, backend: args.backend, model, effort });
-    if (rc !== 0) failed = true;
-  }
+  const radarPromise = !args.skipRadar
+    ? cmdRadar({ cli: args.cli, backend: args.backend, model, effort })
+    : Promise.resolve(0);
 
-  for (const item of dirty) {
-    const name = path.basename(item.dir);
-    let itemFailed = false;
-    if (!args.arenaOnly) {
-      const rc = await cmdEvolve({ name, tracks: args.tracks || "a,b", cli: args.cli, backend: args.backend, model, effort, archiveExisting: true });
-      if (rc !== 0) itemFailed = true;
+  const walkConcurrency = resolved.mode === "host" ? 1 : Math.min(dirty.length, 2);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (nextIdx < dirty.length) {
+      const item = dirty[nextIdx++];
+      const name = path.basename(item.dir);
+      let itemFailed = false;
+      if (!args.arenaOnly) {
+        const rc = await cmdEvolve({ name, tracks: args.tracks || "a,b", cli: args.cli, backend: args.backend, model, effort, archiveExisting: true });
+        if (rc !== 0) itemFailed = true;
+      }
+      const arenaRc = await cmdArena({ name, split: "holdout", cli: args.cli, backend: args.backend, model, effort });
+      if (arenaRc !== 0) itemFailed = true;
+      if (!itemFailed) {
+        assetStates[name] = {
+          source_sha256: item.srcHash,
+          dev_sha256: item.devHash,
+          contract_sha256: contractFingerprint(item.dir),
+          last_walk_at: nowIso,
+        };
+      } else {
+        failed = true;
+      }
     }
-    const arenaRc = await cmdArena({ name, split: "holdout", cli: args.cli, backend: args.backend, model, effort });
-    if (arenaRc !== 0) itemFailed = true;
-    if (!itemFailed) {
-      assetStates[name] = {
-        source_sha256: item.srcHash,
-        dev_sha256: item.devHash,
-        contract_sha256: contractFingerprint(item.dir),
-        last_walk_at: nowIso,
-      };
-    } else {
-      failed = true;
-    }
-  }
+  };
+  const [radarRc] = await Promise.all([
+    radarPromise,
+    ...Array.from({ length: Math.max(0, walkConcurrency) }, () => runWorker()),
+  ]);
+  if (radarRc !== 0) failed = true;
 
   writeHistory("walk", runId, { run_id: runId, started_at: nowIso, status: failed ? "failed" : "succeeded", queued: dirty.length });
   saveJsonState(paths.walkStatePath, { ...walkState, assets: assetStates, last_walk_at: nowIso });

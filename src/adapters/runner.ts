@@ -19,9 +19,9 @@ export class HostDelegationRequiredError extends Error {
 
 export async function runModelPrompt(
   cfg: Record<string, any> | null,
-  opts: RunPromptOptions & { backend?: string; cli?: string },
+  opts: RunPromptOptions & { backend?: string; cli?: string; resolved?: ResolvedBackend },
 ): Promise<{ result: RunPromptResult; resolved: ResolvedBackend }> {
-  const resolved = resolveBackend(cfg, opts.backend ?? "", opts.cli ?? "");
+  const resolved = opts.resolved ?? resolveBackend(cfg, opts.backend ?? "", opts.cli ?? "");
   if (resolved.mode === "cli" && resolved.cli) {
     const result = await runCliPrompt(resolved.cli, opts);
     return { result, resolved };

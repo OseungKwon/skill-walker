@@ -37,7 +37,7 @@ Commands:
   promote     Preview diff or apply candidate with backup (<name> <candidate> [--apply])
   auto        End-to-end evolve -> holdout Arena -> verify -> summary (<name>)
   walk        Auto-discover and walk stale/changed assets (--all, --dry-run)
-  job         Manage host-agent delegation jobs (list | show <id> | submit <id> --item <item> | finalize <id>)
+  job         Manage host-agent delegation jobs (list | show <id> | submit | submit-batch <id> --file <json> [--finalize] | finalize <id>)
 `;
 
 function extractGlobalHome(argv: string[]): { home: string; rest: string[] } {
@@ -439,6 +439,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           item: { type: "string" },
           output: { type: "string" },
           "output-file": { type: "string" },
+          file: { type: "string" },
+          json: { type: "string" },
+          finalize: { type: "boolean" },
           score: { type: "string" },
           pass: { type: "string" },
           reason: { type: "string" },
@@ -449,6 +452,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
           item: String(values.item ?? ""),
           output: String(values.output ?? ""),
           outputFile: String(values["output-file"] ?? ""),
+          file: String(values.file ?? ""),
+          jsonInput: String(values.json ?? ""),
+          finalize: Boolean(values.finalize),
           score: values.score !== undefined ? Number(values.score) : undefined,
           pass: values.pass !== undefined ? String(values.pass) : undefined,
           reason: String(values.reason ?? ""),

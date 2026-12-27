@@ -7,7 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expandHome, isDir, isFile } from "../core/workspace.js";
+import { expandHome, isDir, isFile, paths, writeJsonAtomically } from "../core/workspace.js";
 
 export const DEFAULT_USAGE_DAYS = 30;
 export const DEFAULT_USAGE_SOURCES: ReadonlyArray<[string, string, "antigravity" | "rglob_jsonl"]> = [
@@ -195,6 +195,8 @@ function dirBundleStats(skillFile: string): [number, number] {
   return [count, totalBytes];
 }
 
+const KO_CONCEPT_KEYS = Object.entries(CONCEPT_NORMALIZE).filter(([k]) => /^[가-힣]+$/.test(k));
+
 function extractTerms(name: string, description: string): Set<string> {
   const raw = `${name.replace(/[-_]/g, " ")} ${description}`;
   let cleaned = raw.replace(
@@ -207,14 +209,13 @@ function extractTerms(name: string, description: string): Set<string> {
   );
   const tokens = cleaned.match(/[A-Za-z][A-Za-z0-9+#-]{1,}|[가-힣]{2,}/g) ?? [];
   const concepts = new Set<string>();
-  const koKeys = Object.entries(CONCEPT_NORMALIZE).filter(([k]) => /^[가-힣]+$/.test(k));
 
   for (const tok of tokens) {
     const low = tok.toLowerCase().replace(/^-+|-+$/g, "");
     if (!low || STOPWORDS.has(low)) continue;
     if (/^[가-힣]+$/.test(low)) {
       let matchedKo = false;
-      for (const [koKey, norm] of koKeys) {
+      for (const [koKey, norm] of KO_CONCEPT_KEYS) {
         if (low === koKey || low.startsWith(koKey)) {
           concepts.add(norm);
           matchedKo = true;
@@ -551,11 +552,17 @@ export function analyzePortfolio(
   };
 }
 
+interface LogFileInfo {
+  path: string;
+  mtimeMs: number;
+  size: number;
+}
+
 function iterRecentLogFiles(
   root: string,
   mode: "antigravity" | "rglob_jsonl",
   cutoffMs: number,
-): [Array<[string, number]>, string] {
+): [LogFileInfo[], string] {
   try {
     const st = fs.statSync(root);
     if (!st.isDirectory()) return [[], "missing"];
@@ -565,7 +572,7 @@ function iterRecentLogFiles(
     return [[], "unreadable"];
   }
 
-  const files: Array<[string, number]> = [];
+  const files: LogFileInfo[] = [];
   if (mode === "antigravity") {
     let entries: fs.Dirent[];
     try {
@@ -578,7 +585,7 @@ function iterRecentLogFiles(
       const transcript = path.join(root, entry.name, ".system_generated", "logs", "transcript.jsonl");
       try {
         const st = fs.statSync(transcript);
-        if (st.isFile() && st.mtimeMs >= cutoffMs) files.push([transcript, st.mtimeMs]);
+        if (st.isFile() && st.mtimeMs >= cutoffMs) files.push({ path: transcript, mtimeMs: st.mtimeMs, size: st.size });
       } catch {
         // ignore
       }
@@ -600,7 +607,7 @@ function iterRecentLogFiles(
       } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
         try {
           const st = fs.statSync(full);
-          if (st.mtimeMs >= cutoffMs) files.push([full, st.mtimeMs]);
+          if (st.mtimeMs >= cutoffMs) files.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {
           // ignore
         }
@@ -609,6 +616,78 @@ function iterRecentLogFiles(
   };
   walk(root);
   return [files, "ok"];
+}
+
+function scanLineForSkills(line: string, seenInSession: Set<string>): void {
+  if (line.includes("/skills/")) {
+    const matches = new Set<string>();
+    for (const m of line.matchAll(SKILL_PATH_USAGE_RE)) matches.add(m[1]);
+    if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
+      for (const x of matches) seenInSession.add(x);
+    }
+  }
+  if (line.includes('"skill"')) {
+    const matches = new Set<string>();
+    for (const m of line.matchAll(SKILL_TOOL_USAGE_RE)) matches.add(m[1]);
+    if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
+      for (const x of matches) seenInSession.add(x);
+    }
+  }
+}
+
+const STREAM_SCAN_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB
+
+function scanLogFileForSkills(fpath: string, size: number): string[] {
+  const seenInSession = new Set<string>();
+  if (size <= STREAM_SCAN_THRESHOLD_BYTES) {
+    const content = fs.readFileSync(fpath, "utf-8");
+    for (const line of content.split(/\r?\n/)) {
+      scanLineForSkills(line, seenInSession);
+    }
+    return [...seenInSession];
+  }
+
+  // Chunked synchronous scan for large JSONL transcripts to avoid memory spikes
+  const fd = fs.openSync(fpath, "r");
+  const buf = Buffer.allocUnsafe(256 * 1024);
+  let leftover = "";
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      const chunk = leftover + buf.toString("utf-8", 0, bytesRead);
+      let start = 0;
+      let nl = chunk.indexOf("\n", start);
+      while (nl !== -1) {
+        scanLineForSkills(chunk.slice(start, nl), seenInSession);
+        start = nl + 1;
+        nl = chunk.indexOf("\n", start);
+      }
+      leftover = chunk.slice(start);
+    }
+    if (leftover) scanLineForSkills(leftover, seenInSession);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return [...seenInSession];
+}
+
+interface UsageIndexEntry {
+  size: number;
+  mtimeMs: number;
+  skills: string[];
+}
+
+function loadUsageIndex(indexPath: string): Record<string, UsageIndexEntry> {
+  try {
+    if (!isFile(indexPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(indexPath, "utf-8"));
+    if (parsed && parsed.v === 1 && parsed.files && typeof parsed.files === "object") {
+      return parsed.files as Record<string, UsageIndexEntry>;
+    }
+  } catch {
+    // ignore corrupt index
+  }
+  return {};
 }
 
 export function scanSkillUsage(
@@ -623,6 +702,11 @@ export function scanSkillUsage(
   const sourceRows: Array<Record<string, any>> = [];
   let totalSessions = 0;
 
+  const indexPath = path.join(paths.homeDir, "cache", "usage-index.json");
+  const cachedIndex = loadUsageIndex(indexPath);
+  const nextIndex: Record<string, UsageIndexEntry> = {};
+  let indexDirty = false;
+
   for (const [label, rawRoot, mode] of sources) {
     const root = expandHome(rawRoot);
     const [files, status] = iterRecentLogFiles(root, mode, cutoffMs);
@@ -630,33 +714,32 @@ export function scanSkillUsage(
     if (status !== "ok") continue;
     totalSessions += files.length;
 
-    for (const [fpath, mtimeMs] of files) {
-      const seenInSession = new Set<string>();
-      try {
-        const content = fs.readFileSync(fpath, "utf-8");
-        for (const line of content.split(/\r?\n/)) {
-          if (line.includes("/skills/")) {
-            const matches = new Set<string>();
-            for (const m of line.matchAll(SKILL_PATH_USAGE_RE)) matches.add(m[1]);
-            if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
-              for (const x of matches) seenInSession.add(x);
-            }
-          }
-          if (line.includes('"skill"')) {
-            const matches = new Set<string>();
-            for (const m of line.matchAll(SKILL_TOOL_USAGE_RE)) matches.add(m[1]);
-            if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
-              for (const x of matches) seenInSession.add(x);
-            }
-          }
+    for (const info of files) {
+      let skills: string[];
+      const prev = cachedIndex[info.path];
+      if (prev && prev.size === info.size && prev.mtimeMs === info.mtimeMs && Array.isArray(prev.skills)) {
+        skills = prev.skills;
+      } else {
+        try {
+          skills = scanLogFileForSkills(info.path, info.size);
+        } catch {
+          continue;
         }
-      } catch {
-        continue;
+        indexDirty = true;
       }
-      for (const sname of seenInSession) {
+      nextIndex[info.path] = { size: info.size, mtimeMs: info.mtimeMs, skills };
+      for (const sname of skills) {
         counts[sname] = (counts[sname] ?? 0) + 1;
-        if (mtimeMs > (lastUsedTs[sname] ?? 0)) lastUsedTs[sname] = mtimeMs;
+        if (info.mtimeMs > (lastUsedTs[sname] ?? 0)) lastUsedTs[sname] = info.mtimeMs;
       }
+    }
+  }
+
+  if (indexDirty || Object.keys(cachedIndex).length !== Object.keys(nextIndex).length) {
+    try {
+      writeJsonAtomically(indexPath, { v: 1, files: nextIndex });
+    } catch {
+      // ignore cache write errors in read-only environments
     }
   }
 

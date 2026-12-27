@@ -8003,11 +8003,12 @@ function bundleFiles(entry) {
   if (entryName !== "SKILL.md" || !names.includes("SKILL.md")) {
     throw new Error("Package entry must be SKILL.md");
   }
+  const resolvedDir = fs3.existsSync(dir) ? fs3.realpathSync(dir) : dir;
   const result = {};
   for (const name of names) {
     safeName(name);
     const full = path3.join(dir, name);
-    if (isSymlink(full) || !isRelativeTo(fs3.existsSync(full) ? fs3.realpathSync(full) : full, dir) || !isFile(full)) {
+    if (isSymlink(full) || !isRelativeTo(fs3.existsSync(full) ? fs3.realpathSync(full) : full, resolvedDir) || !isFile(full)) {
       throw new Error(`Invalid package file: ${name}`);
     }
     result[name] = fs3.readFileSync(full);
@@ -8638,17 +8639,28 @@ function detectHostAgentSession(env = process.env) {
   if (env.WINDSURF_SESSION) return "windsurf";
   return "";
 }
+var cliBinaryCache = /* @__PURE__ */ new Map();
 function resolveCliBinary(cli, env = process.env) {
+  const useCache = env === process.env;
+  const cacheKey = useCache ? `${cli}:${env.PATH ?? ""}` : "";
+  if (useCache && cliBinaryCache.has(cacheKey)) {
+    return cliBinaryCache.get(cacheKey) ?? null;
+  }
   const binName = cli === "antigravity" ? "agy" : cli;
   const fromPath = whichBinary(binName, env);
   if (fromPath) {
-    return { cli, binaryPath: fromPath, source: "path" };
+    const res = { cli, binaryPath: fromPath, source: "path" };
+    if (useCache) cliBinaryCache.set(cacheKey, res);
+    return res;
   }
   for (const cand of appBundleCandidates(cli)) {
     if (isExecutable(cand.path)) {
-      return { cli, binaryPath: cand.path, source: cand.source };
+      const res = { cli, binaryPath: cand.path, source: cand.source };
+      if (useCache) cliBinaryCache.set(cacheKey, res);
+      return res;
     }
   }
+  if (useCache) cliBinaryCache.set(cacheKey, null);
   return null;
 }
 function detectAllInstalledClis(env = process.env) {
@@ -9264,39 +9276,66 @@ function loadHostJob(jobId) {
   if (!data || data.schema_version !== 1 || !Array.isArray(data.items)) return null;
   return { kind: "arena", ...data };
 }
+function applySubmission(job, entry) {
+  const item = job.items.find((i) => i.item_id === entry.item_id);
+  if (!item) throw new Error(`Item '${entry.item_id}' not found in job '${job.job_id}'`);
+  if (entry.error) {
+    item.status = "error";
+    item.error = entry.error;
+    return;
+  }
+  const output = String(entry.output ?? "");
+  item.status = "completed";
+  item.output = output;
+  item.elapsed_sec = entry.elapsed_sec ?? 1;
+  if (typeof entry.score === "number" && Number.isFinite(entry.score)) {
+    item.score = Math.max(0, Math.min(100, entry.score));
+  }
+  if (typeof entry.pass === "boolean") {
+    item.pass = entry.pass;
+  } else if (typeof item.score === "number") {
+    item.pass = item.score >= 70;
+  }
+  if (entry.reason) {
+    item.reason = entry.reason;
+  }
+  item.usage = typeof entry.input_tokens === "number" && typeof entry.output_tokens === "number" ? {
+    input_tokens: entry.input_tokens,
+    cached_tokens: 0,
+    output_tokens: entry.output_tokens,
+    cost_usd: 0,
+    estimated: false,
+    model: job.host_agent,
+    tool_calls: 0,
+    model_calls: 1
+  } : estimateUsageFromChars(item.prompt, output);
+}
 function submitHostJobItem(jobId, itemId, output, options = {}) {
   const job = loadHostJob(jobId);
   if (!job) throw new Error(`Host job not found: ${jobId}`);
-  const item = job.items.find((i) => i.item_id === itemId);
-  if (!item) throw new Error(`Item '${itemId}' not found in job '${jobId}'`);
-  if (options.error) {
-    item.status = "error";
-    item.error = options.error;
-  } else {
-    item.status = "completed";
-    item.output = output;
-    item.elapsed_sec = options.elapsedSec ?? 1;
-    if (typeof options.score === "number" && Number.isFinite(options.score)) {
-      item.score = Math.max(0, Math.min(100, options.score));
-    }
-    if (typeof options.pass === "boolean") {
-      item.pass = options.pass;
-    } else if (typeof item.score === "number") {
-      item.pass = item.score >= 70;
-    }
-    if (options.reason) {
-      item.reason = options.reason;
-    }
-    item.usage = typeof options.inputTokens === "number" && typeof options.outputTokens === "number" ? {
-      input_tokens: options.inputTokens,
-      cached_tokens: 0,
-      output_tokens: options.outputTokens,
-      cost_usd: 0,
-      estimated: false,
-      model: job.host_agent,
-      tool_calls: 0,
-      model_calls: 1
-    } : estimateUsageFromChars(item.prompt, output);
+  applySubmission(job, {
+    item_id: itemId,
+    output,
+    elapsed_sec: options.elapsedSec,
+    input_tokens: options.inputTokens,
+    output_tokens: options.outputTokens,
+    score: options.score,
+    pass: options.pass,
+    reason: options.reason,
+    error: options.error
+  });
+  if (job.items.every((i) => i.status !== "pending")) {
+    job.status = "completed";
+  }
+  const jobPath = path7.join(paths.jobsDir, `${jobId}.json`);
+  writeJsonAtomically(jobPath, job);
+  return job;
+}
+function submitHostJobBatch(jobId, entries) {
+  const job = loadHostJob(jobId);
+  if (!job) throw new Error(`Host job not found: ${jobId}`);
+  for (const entry of entries) {
+    applySubmission(job, entry);
   }
   if (job.items.every((i) => i.status !== "pending")) {
     job.status = "completed";
@@ -9433,7 +9472,7 @@ var HostDelegationRequiredError = class extends Error {
   }
 };
 async function runModelPrompt(cfg, opts) {
-  const resolved = resolveBackend(cfg, opts.backend ?? "", opts.cli ?? "");
+  const resolved = opts.resolved ?? resolveBackend(cfg, opts.backend ?? "", opts.cli ?? "");
   if (resolved.mode === "cli" && resolved.cli) {
     const result = await runCliPrompt(resolved.cli, opts);
     return { result, resolved };
@@ -9624,6 +9663,30 @@ function parseJudgeResponse(raw) {
   }
   return { score: 0, pass: false, reason: `Judge parse error: ${text.slice(0, 120)}` };
 }
+function parseBatchJudgeResponse(raw, expectedCandidates) {
+  let text = raw.trim();
+  if (text.startsWith("```")) {
+    text = text.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+  }
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (!match) return {};
+  try {
+    const obj = JSON.parse(match[0]);
+    const container = obj.results && typeof obj.results === "object" && !Array.isArray(obj.results) ? obj.results : obj;
+    const out = {};
+    for (const cid of expectedCandidates) {
+      const entry = container[cid];
+      if (!entry || typeof entry !== "object") continue;
+      const score = Math.max(0, Math.min(100, toFloat(entry.score ?? 0)));
+      const pass = typeof entry.pass === "boolean" ? entry.pass : score >= 70;
+      const reason = String(entry.reason ?? "").trim() || "Evaluated by batch judge";
+      out[cid] = { score, pass, reason };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 async function runPool(items, concurrency, fn) {
   const results = new Array(items.length);
   let nextIdx = 0;
@@ -9677,20 +9740,19 @@ function summarizeArenaResults(details, candidateMeta) {
 async function cmdArena(args) {
   if (args.models && args.models.trim()) {
     const targets = args.models.split(",").map((t) => t.trim()).filter(Boolean);
-    let rc = 0;
-    for (const target of targets) {
+    const modelConcurrency = Math.min(targets.length, 3);
+    const codes = await runPool(targets, modelConcurrency, async (target) => {
       const [cliAndModel, eff = ""] = target.split("@");
       const [targetCli, targetModel = ""] = cliAndModel.split(":");
-      const subRc = await cmdArena({
+      return await cmdArena({
         ...args,
         models: "",
         cli: targetCli || args.cli,
         model: targetModel === "default" ? "" : targetModel || args.model,
         effort: eff || args.effort
       });
-      if (subRc !== 0) rc = subRc;
-    }
-    return rc;
+    });
+    return codes.find((c) => c !== 0) ?? 0;
   }
   const assetDir = path8.join(paths.assetsDir, args.name);
   if (!isDir(assetDir)) {
@@ -9777,9 +9839,9 @@ async function cmdArena(args) {
 [host-mode] Created host-agent evaluation job: ${manifest.job_id}`);
     console.log(`  Manifest : ${path8.join(paths.jobsDir, `${manifest.job_id}.json`)}`);
     console.log(`  Items    : ${manifest.items.length} prompt(s) (${selectedIds.join(", ")})`);
-    console.log("  Next     : Execute each item via host subagent and submit with:");
-    console.log(`             skill-walker job submit ${manifest.job_id} --item <item_id> --output "<text>"`);
-    console.log(`             skill-walker job finalize ${manifest.job_id}`);
+    console.log("  Next     : Execute each item via host subagent and submit in one shot:");
+    console.log(`             skill-walker job submit-batch ${manifest.job_id} --file <results.json> --finalize`);
+    console.log(`             (or per item: skill-walker job submit ${manifest.job_id} --item <item_id> --output "<text>")`);
     return 0;
   }
   if (resolved.mode === "none") {
@@ -9795,30 +9857,38 @@ async function cmdArena(args) {
   const beforeInputs = promotionInputs(assetDir, suitePath);
   const beforeBundles = {};
   const candidateMeta = {};
+  const candidateTexts = {};
+  const candidateBundleMap = {};
   for (const cid of selectedIds) {
     const cPath = allCandidates[cid];
     if (cPath) {
+      const text = fs8.readFileSync(cPath, "utf-8");
+      candidateTexts[cid] = text;
+      candidateBundleMap[cid] = bundleFiles(cPath);
       beforeBundles[cid] = bundleHashes(cPath);
-      candidateMeta[cid] = { chars: fs8.readFileSync(cPath, "utf-8").length, budgetLimits: budget.toLimits() };
+      candidateMeta[cid] = { chars: text.length, budgetLimits: budget.toLimits() };
     } else {
+      candidateTexts[cid] = "";
+      candidateBundleMap[cid] = null;
       candidateMeta[cid] = { chars: 0, budgetLimits: budget.toLimits() };
     }
   }
+  const judgeResolved = resolveBackend(cfg, args.backend ?? "", judgeCli);
   const tasks = [];
   for (const cid of selectedIds) {
     for (const caseObj of cases) {
-      tasks.push({ cid, cPath: allCandidates[cid], caseObj });
+      tasks.push({ cid, caseObj });
     }
   }
   const runId = historyId();
   args.arenaRunId = runId;
-  const details = await runPool(tasks, jobs, async (task) => {
+  const genItems = await runPool(tasks, jobs, async (task) => {
     const caseId = String(task.caseObj.id ?? "case");
     const caseInput = String(task.caseObj.input ?? "");
     const expected = String(task.caseObj.expected ?? "");
     const rubric = String(task.caseObj.rubric ?? "Matches expected behavior accurately and concisely");
-    const cText = task.cPath ? fs8.readFileSync(task.cPath, "utf-8") : "";
-    const filesMap = task.cPath ? bundleFiles(task.cPath) : null;
+    const cText = candidateTexts[task.cid] ?? "";
+    const filesMap = candidateBundleMap[task.cid] ?? null;
     const prompt = buildGenerationPrompt(task.cid, cText, caseInput);
     let output = "";
     let latencySec = 0;
@@ -9844,6 +9914,7 @@ async function cmdArena(args) {
         const { result } = await runModelPrompt(cfg, {
           backend: args.backend,
           cli: args.cli,
+          resolved,
           prompt,
           timeoutSec: budget.timeout_sec,
           isolated: true,
@@ -9865,76 +9936,165 @@ async function cmdArena(args) {
         errMsg = err?.message ?? String(err);
       }
     }
+    const judgeKey = errMsg ? "" : makeJudgeKey({
+      judgeCli,
+      judgeModel,
+      judgeEffort,
+      output,
+      expected,
+      rubric,
+      artifacts: usage.artifacts
+    });
     let score = 0;
     let pass = false;
     let reason = errMsg || "";
-    if (!errMsg) {
-      const judgeKey = makeJudgeKey({
-        judgeCli,
-        judgeModel,
-        judgeEffort,
-        output,
-        expected,
-        rubric,
-        artifacts: usage.artifacts
-      });
-      const cachedJudge = cacheEnabled ? loadCacheEntry(cacheDir, "judge", judgeKey, cacheTtl) : null;
+    let judged = Boolean(errMsg);
+    if (!errMsg && cacheEnabled) {
+      const cachedJudge = loadCacheEntry(cacheDir, "judge", judgeKey, cacheTtl);
       if (cachedJudge) {
         score = toFloat(cachedJudge.score);
         pass = Boolean(cachedJudge.pass);
         reason = String(cachedJudge.reason ?? "");
-      } else {
-        const judgePrompt = `You are a strict, impartial evaluator. Score the response from 0 to 100.
+        judged = true;
+      }
+    }
+    return {
+      cid: task.cid,
+      caseId,
+      caseInput,
+      expected,
+      rubric,
+      output,
+      latencySec,
+      usage,
+      errMsg,
+      judgeKey,
+      score,
+      pass,
+      reason,
+      judged
+    };
+  });
+  const unjudgedByCase = /* @__PURE__ */ new Map();
+  for (const item of genItems) {
+    if (item.judged) continue;
+    const list = unjudgedByCase.get(item.caseId) ?? [];
+    list.push(item);
+    unjudgedByCase.set(item.caseId, list);
+  }
+  const judgeSingle = async (item) => {
+    const judgePrompt = `You are a strict, impartial evaluator. Score the response from 0 to 100.
 Respond with RAW JSON ONLY: {"score": 0-100, "pass": true|false, "reason": "one-line reason"}
 
 ## Input
-${caseInput}
+${item.caseInput}
 
 ## Expected
-${expected}
+${item.expected}
 
 ## Rubric
-${rubric}
+${item.rubric}
 
 ## Model Output
-${output.slice(0, 8e3)}
+${item.output.slice(0, 8e3)}
 `;
-        try {
-          const { result: jRes } = await runModelPrompt(cfg, {
-            backend: args.backend,
-            cli: judgeCli,
-            prompt: judgePrompt,
-            timeoutSec: 90,
-            isolated: true,
-            model: judgeModel,
-            effort: judgeEffort,
-            allowTools: false
-          });
-          const parsed = parseJudgeResponse(jRes.text);
-          score = parsed.score;
-          pass = parsed.pass;
-          reason = parsed.reason;
-          if (cacheEnabled) saveCacheEntry(cacheDir, "judge", judgeKey, parsed);
-        } catch (err) {
-          errMsg = `Judge failed: ${err?.message ?? err}`;
-          reason = errMsg;
-        }
+    try {
+      const { result: jRes } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: judgeCli,
+        resolved: judgeResolved,
+        prompt: judgePrompt,
+        timeoutSec: 90,
+        isolated: true,
+        model: judgeModel,
+        effort: judgeEffort,
+        allowTools: false
+      });
+      const parsed = parseJudgeResponse(jRes.text);
+      item.score = parsed.score;
+      item.pass = parsed.pass;
+      item.reason = parsed.reason;
+      item.judged = true;
+      if (cacheEnabled) saveCacheEntry(cacheDir, "judge", item.judgeKey, parsed);
+    } catch (err) {
+      item.errMsg = `Judge failed: ${err?.message ?? err}`;
+      item.reason = item.errMsg;
+      item.judged = true;
+    }
+  };
+  await runPool([...unjudgedByCase.values()], jobs, async (group) => {
+    if (group.length === 1) {
+      await judgeSingle(group[0]);
+      return;
+    }
+    const sample = group[0];
+    const perCandCap = Math.max(2e3, Math.floor(14e3 / group.length));
+    const outputsSection = group.map((item) => `### Candidate: ${item.cid}
+${item.output.slice(0, perCandCap)}`).join("\n\n");
+    const batchPrompt = `You are a strict, impartial evaluator. Score each candidate response independently from 0 to 100 against the Expected output and Rubric.
+Respond with RAW JSON ONLY matching: {"results": {"<candidate_id>": {"score": 0-100, "pass": true|false, "reason": "one-line reason"}}}
+Required candidate IDs: ${JSON.stringify(group.map((g) => g.cid))}
+
+## Input
+${sample.caseInput}
+
+## Expected
+${sample.expected}
+
+## Rubric
+${sample.rubric}
+
+## Candidate Outputs
+${outputsSection}
+`;
+    let parsedBatch = {};
+    try {
+      const { result: jRes } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: judgeCli,
+        resolved: judgeResolved,
+        prompt: batchPrompt,
+        timeoutSec: 120,
+        isolated: true,
+        model: judgeModel,
+        effort: judgeEffort,
+        allowTools: false
+      });
+      parsedBatch = parseBatchJudgeResponse(jRes.text, group.map((g) => g.cid));
+    } catch {
+    }
+    const missing = [];
+    for (const item of group) {
+      const hit = parsedBatch[item.cid];
+      if (hit) {
+        item.score = hit.score;
+        item.pass = hit.pass;
+        item.reason = hit.reason;
+        item.judged = true;
+        if (cacheEnabled) saveCacheEntry(cacheDir, "judge", item.judgeKey, hit);
+      } else {
+        missing.push(item);
       }
     }
-    const budgetCheck = budget.check(usage, latencySec, output);
-    const costUsd = computeCostUsd(usage, model, pricing);
+    if (missing.length > 0) {
+      await Promise.all(missing.map((m) => judgeSingle(m)));
+    }
+  });
+  const details = genItems.map((item) => {
+    const budgetCheck = budget.check(item.usage, item.latencySec, item.output);
+    const costUsd = computeCostUsd(item.usage, model, pricing);
     return {
-      candidate: task.cid,
-      case_id: caseId,
-      score,
-      pass: !errMsg && pass,
-      reason,
-      error: errMsg || void 0,
-      output,
-      latency_sec: Math.round(latencySec * 100) / 100,
+      candidate: item.cid,
+      case_id: item.caseId,
+      score: item.score,
+      pass: !item.errMsg && item.pass,
+      reason: item.reason,
+      error: item.errMsg || void 0,
+      output: item.output,
+      latency_sec: Math.round(item.latencySec * 100) / 100,
       cost_usd: Math.round(costUsd * 1e5) / 1e5,
-      usage,
-      artifacts: usage.artifacts ?? {},
+      usage: item.usage,
+      artifacts: item.usage.artifacts ?? {},
       budget_check: budgetCheck
     };
   });
@@ -10444,6 +10604,7 @@ function dirBundleStats(skillFile) {
   walk(parent);
   return [count, totalBytes];
 }
+var KO_CONCEPT_KEYS = Object.entries(CONCEPT_NORMALIZE).filter(([k]) => /^[가-힣]+$/.test(k));
 function extractTerms(name, description) {
   const raw = `${name.replace(/[-_]/g, " ")} ${description}`;
   let cleaned = raw.replace(
@@ -10456,13 +10617,12 @@ function extractTerms(name, description) {
   );
   const tokens = cleaned.match(/[A-Za-z][A-Za-z0-9+#-]{1,}|[가-힣]{2,}/g) ?? [];
   const concepts = /* @__PURE__ */ new Set();
-  const koKeys = Object.entries(CONCEPT_NORMALIZE).filter(([k]) => /^[가-힣]+$/.test(k));
   for (const tok of tokens) {
     const low = tok.toLowerCase().replace(/^-+|-+$/g, "");
     if (!low || STOPWORDS.has(low)) continue;
     if (/^[가-힣]+$/.test(low)) {
       let matchedKo = false;
-      for (const [koKey, norm2] of koKeys) {
+      for (const [koKey, norm2] of KO_CONCEPT_KEYS) {
         if (low === koKey || low.startsWith(koKey)) {
           concepts.add(norm2);
           matchedKo = true;
@@ -10781,7 +10941,7 @@ function iterRecentLogFiles(root, mode, cutoffMs) {
       const transcript = path9.join(root, entry.name, ".system_generated", "logs", "transcript.jsonl");
       try {
         const st = fs9.statSync(transcript);
-        if (st.isFile() && st.mtimeMs >= cutoffMs) files.push([transcript, st.mtimeMs]);
+        if (st.isFile() && st.mtimeMs >= cutoffMs) files.push({ path: transcript, mtimeMs: st.mtimeMs, size: st.size });
       } catch {
       }
     }
@@ -10801,7 +10961,7 @@ function iterRecentLogFiles(root, mode, cutoffMs) {
       } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
         try {
           const st = fs9.statSync(full);
-          if (st.mtimeMs >= cutoffMs) files.push([full, st.mtimeMs]);
+          if (st.mtimeMs >= cutoffMs) files.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
         } catch {
         }
       }
@@ -10809,6 +10969,65 @@ function iterRecentLogFiles(root, mode, cutoffMs) {
   };
   walk(root);
   return [files, "ok"];
+}
+function scanLineForSkills(line, seenInSession) {
+  if (line.includes("/skills/")) {
+    const matches = /* @__PURE__ */ new Set();
+    for (const m of line.matchAll(SKILL_PATH_USAGE_RE)) matches.add(m[1]);
+    if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
+      for (const x of matches) seenInSession.add(x);
+    }
+  }
+  if (line.includes('"skill"')) {
+    const matches = /* @__PURE__ */ new Set();
+    for (const m of line.matchAll(SKILL_TOOL_USAGE_RE)) matches.add(m[1]);
+    if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
+      for (const x of matches) seenInSession.add(x);
+    }
+  }
+}
+var STREAM_SCAN_THRESHOLD_BYTES = 4 * 1024 * 1024;
+function scanLogFileForSkills(fpath, size) {
+  const seenInSession = /* @__PURE__ */ new Set();
+  if (size <= STREAM_SCAN_THRESHOLD_BYTES) {
+    const content = fs9.readFileSync(fpath, "utf-8");
+    for (const line of content.split(/\r?\n/)) {
+      scanLineForSkills(line, seenInSession);
+    }
+    return [...seenInSession];
+  }
+  const fd = fs9.openSync(fpath, "r");
+  const buf = Buffer.allocUnsafe(256 * 1024);
+  let leftover = "";
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs9.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      const chunk = leftover + buf.toString("utf-8", 0, bytesRead);
+      let start = 0;
+      let nl = chunk.indexOf("\n", start);
+      while (nl !== -1) {
+        scanLineForSkills(chunk.slice(start, nl), seenInSession);
+        start = nl + 1;
+        nl = chunk.indexOf("\n", start);
+      }
+      leftover = chunk.slice(start);
+    }
+    if (leftover) scanLineForSkills(leftover, seenInSession);
+  } finally {
+    fs9.closeSync(fd);
+  }
+  return [...seenInSession];
+}
+function loadUsageIndex(indexPath) {
+  try {
+    if (!isFile(indexPath)) return {};
+    const parsed = JSON.parse(fs9.readFileSync(indexPath, "utf-8"));
+    if (parsed && parsed.v === 1 && parsed.files && typeof parsed.files === "object") {
+      return parsed.files;
+    }
+  } catch {
+  }
+  return {};
 }
 function scanSkillUsage(skillNames = null, options = {}) {
   const windowDays = Math.max(1, Math.trunc(options.days ?? DEFAULT_USAGE_DAYS));
@@ -10818,39 +11037,40 @@ function scanSkillUsage(skillNames = null, options = {}) {
   const lastUsedTs = {};
   const sourceRows = [];
   let totalSessions = 0;
+  const indexPath = path9.join(paths.homeDir, "cache", "usage-index.json");
+  const cachedIndex = loadUsageIndex(indexPath);
+  const nextIndex = {};
+  let indexDirty = false;
   for (const [label, rawRoot, mode] of sources) {
     const root = expandHome(rawRoot);
     const [files, status] = iterRecentLogFiles(root, mode, cutoffMs);
     sourceRows.push({ name: label, status, sessions: files.length });
     if (status !== "ok") continue;
     totalSessions += files.length;
-    for (const [fpath, mtimeMs] of files) {
-      const seenInSession = /* @__PURE__ */ new Set();
-      try {
-        const content = fs9.readFileSync(fpath, "utf-8");
-        for (const line of content.split(/\r?\n/)) {
-          if (line.includes("/skills/")) {
-            const matches = /* @__PURE__ */ new Set();
-            for (const m of line.matchAll(SKILL_PATH_USAGE_RE)) matches.add(m[1]);
-            if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
-              for (const x of matches) seenInSession.add(x);
-            }
-          }
-          if (line.includes('"skill"')) {
-            const matches = /* @__PURE__ */ new Set();
-            for (const m of line.matchAll(SKILL_TOOL_USAGE_RE)) matches.add(m[1]);
-            if (matches.size > 0 && matches.size <= MAX_SKILLS_PER_LINE) {
-              for (const x of matches) seenInSession.add(x);
-            }
-          }
+    for (const info of files) {
+      let skills;
+      const prev = cachedIndex[info.path];
+      if (prev && prev.size === info.size && prev.mtimeMs === info.mtimeMs && Array.isArray(prev.skills)) {
+        skills = prev.skills;
+      } else {
+        try {
+          skills = scanLogFileForSkills(info.path, info.size);
+        } catch {
+          continue;
         }
-      } catch {
-        continue;
+        indexDirty = true;
       }
-      for (const sname of seenInSession) {
+      nextIndex[info.path] = { size: info.size, mtimeMs: info.mtimeMs, skills };
+      for (const sname of skills) {
         counts[sname] = (counts[sname] ?? 0) + 1;
-        if (mtimeMs > (lastUsedTs[sname] ?? 0)) lastUsedTs[sname] = mtimeMs;
+        if (info.mtimeMs > (lastUsedTs[sname] ?? 0)) lastUsedTs[sname] = info.mtimeMs;
       }
+    }
+  }
+  if (indexDirty || Object.keys(cachedIndex).length !== Object.keys(nextIndex).length) {
+    try {
+      writeJsonAtomically(indexPath, { v: 1, files: nextIndex });
+    } catch {
     }
   }
   const lastUsed = {};
@@ -11638,43 +11858,46 @@ ${contractCtx}
     console.log(`  Next     : Submit each candidate with 'walker job submit ${manifest.job_id} --item <challenger_a|challenger_b> --output-file <path>' then 'walker job finalize ${manifest.job_id}'`);
     return 0;
   }
-  for (const track of tracks) {
-    const candId = track === "a" ? "challenger_a" : "challenger_b";
-    if (args.archiveExisting) {
-      const prevDir = path12.join(candDir, candId);
-      if (fs12.existsSync(prevDir)) {
-        const archive = path12.join(candDir, "_archive", `${candId}-${Date.now()}`);
-        fs12.mkdirSync(path12.dirname(archive), { recursive: true });
-        fs12.renameSync(prevDir, archive);
+  await Promise.all(
+    tracks.map(async (track) => {
+      const candId = track === "a" ? "challenger_a" : "challenger_b";
+      if (args.archiveExisting) {
+        const prevDir = path12.join(candDir, candId);
+        if (fs12.existsSync(prevDir)) {
+          const archive = path12.join(candDir, "_archive", `${candId}-${Date.now()}`);
+          fs12.mkdirSync(path12.dirname(archive), { recursive: true });
+          fs12.renameSync(prevDir, archive);
+        }
       }
-    }
-    const prompt = buildTrackPrompt(track);
-    console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
-    const { result } = await runModelPrompt(cfg, {
-      backend: args.backend,
-      cli: args.cli,
-      prompt,
-      timeoutSec: 180,
-      isolated: true,
-      model,
-      effort,
-      allowTools: false
-    });
-    let raw = result.text.trim();
-    if (raw.startsWith("```")) {
-      raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
-    }
-    const targetDir = path12.join(candDir, candId);
-    if (fs12.existsSync(targetDir)) fs12.rmSync(targetDir, { recursive: true, force: true });
-    try {
-      const written = writeGeneratedBundle(raw, targetDir);
-      console.log(`  Wrote bundle: ${written}`);
-    } catch {
-      const mdOut = path12.join(candDir, `${candId}.md`);
-      fs12.writeFileSync(mdOut, raw + "\n", "utf-8");
-      console.log(`  Wrote candidate markdown: ${mdOut}`);
-    }
-  }
+      const prompt = buildTrackPrompt(track);
+      console.log(`  Generating ${candId} (${track.toUpperCase()})...`);
+      const { result } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: args.cli,
+        resolved,
+        prompt,
+        timeoutSec: 180,
+        isolated: true,
+        model,
+        effort,
+        allowTools: false
+      });
+      let raw = result.text.trim();
+      if (raw.startsWith("```")) {
+        raw = raw.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+      }
+      const targetDir = path12.join(candDir, candId);
+      if (fs12.existsSync(targetDir)) fs12.rmSync(targetDir, { recursive: true, force: true });
+      try {
+        const written = writeGeneratedBundle(raw, targetDir);
+        console.log(`  Wrote bundle: ${written}`);
+      } catch {
+        const mdOut = path12.join(candDir, `${candId}.md`);
+        fs12.writeFileSync(mdOut, raw + "\n", "utf-8");
+        console.log(`  Wrote candidate markdown: ${mdOut}`);
+      }
+    })
+  );
   if (args.runArena) {
     return await cmdArena({
       name: args.name,
@@ -12242,6 +12465,40 @@ function cmdJob(args) {
     console.log(`Submitted ${args.item} (${done}/${updated.items.length}, status=${updated.status})`);
     return 0;
   }
+  if (args.action === "submit-batch") {
+    if (!args.jobId) {
+      console.error("Error: job submit-batch requires <job_id> and --file <path> or --json <payload>");
+      return 1;
+    }
+    let raw = "";
+    if (args.file) {
+      raw = fs14.readFileSync(expandHome(args.file), "utf-8");
+    } else if (args.jsonInput) {
+      raw = args.jsonInput;
+    } else {
+      console.error("Error: provide --file <results.json> or --json '<array>'");
+      return 1;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      console.error(`Error: invalid JSON payload: ${err?.message ?? err}`);
+      return 1;
+    }
+    const entries = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+    if (entries.length === 0) {
+      console.error("Error: batch payload must be a non-empty JSON array (or { items: [...] })");
+      return 1;
+    }
+    const updated = submitHostJobBatch(args.jobId, entries);
+    const done = updated.items.filter((i) => i.status !== "pending").length;
+    console.log(`Submitted ${entries.length} item(s) in batch (${done}/${updated.items.length}, status=${updated.status})`);
+    if (args.finalize && updated.status === "completed") {
+      return cmdJob({ action: "finalize", jobId: args.jobId, onRefresh: args.onRefresh });
+    }
+    return 0;
+  }
   if (args.action === "show" || args.action === "finalize") {
     if (!args.jobId) {
       console.error(`Error: job ${args.action} requires <job_id>`);
@@ -12379,7 +12636,7 @@ function cmdJob(args) {
     console.log(`Finalized host job ${job.job_id} (${job.items.length} completed item(s)).`);
     return 0;
   }
-  console.error(`Error: unknown job action '${args.action}' (expected: list, show, submit, finalize)`);
+  console.error(`Error: unknown job action '${args.action}' (expected: list, show, submit, submit-batch, finalize)`);
   return 1;
 }
 
@@ -12838,30 +13095,37 @@ Queued: ${dirty.length} / ${plan.length}`);
   const runId = historyId();
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   let failed = false;
-  if (!args.skipRadar) {
-    const rc = await cmdRadar({ cli: args.cli, backend: args.backend, model, effort });
-    if (rc !== 0) failed = true;
-  }
-  for (const item of dirty) {
-    const name = path16.basename(item.dir);
-    let itemFailed = false;
-    if (!args.arenaOnly) {
-      const rc = await cmdEvolve({ name, tracks: args.tracks || "a,b", cli: args.cli, backend: args.backend, model, effort, archiveExisting: true });
-      if (rc !== 0) itemFailed = true;
+  const radarPromise = !args.skipRadar ? cmdRadar({ cli: args.cli, backend: args.backend, model, effort }) : Promise.resolve(0);
+  const walkConcurrency = resolved.mode === "host" ? 1 : Math.min(dirty.length, 2);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (nextIdx < dirty.length) {
+      const item = dirty[nextIdx++];
+      const name = path16.basename(item.dir);
+      let itemFailed = false;
+      if (!args.arenaOnly) {
+        const rc = await cmdEvolve({ name, tracks: args.tracks || "a,b", cli: args.cli, backend: args.backend, model, effort, archiveExisting: true });
+        if (rc !== 0) itemFailed = true;
+      }
+      const arenaRc = await cmdArena({ name, split: "holdout", cli: args.cli, backend: args.backend, model, effort });
+      if (arenaRc !== 0) itemFailed = true;
+      if (!itemFailed) {
+        assetStates[name] = {
+          source_sha256: item.srcHash,
+          dev_sha256: item.devHash,
+          contract_sha256: contractFingerprint(item.dir),
+          last_walk_at: nowIso
+        };
+      } else {
+        failed = true;
+      }
     }
-    const arenaRc = await cmdArena({ name, split: "holdout", cli: args.cli, backend: args.backend, model, effort });
-    if (arenaRc !== 0) itemFailed = true;
-    if (!itemFailed) {
-      assetStates[name] = {
-        source_sha256: item.srcHash,
-        dev_sha256: item.devHash,
-        contract_sha256: contractFingerprint(item.dir),
-        last_walk_at: nowIso
-      };
-    } else {
-      failed = true;
-    }
-  }
+  };
+  const [radarRc] = await Promise.all([
+    radarPromise,
+    ...Array.from({ length: Math.max(0, walkConcurrency) }, () => runWorker())
+  ]);
+  if (radarRc !== 0) failed = true;
   writeHistory("walk", runId, { run_id: runId, started_at: nowIso, status: failed ? "failed" : "succeeded", queued: dirty.length });
   saveJsonState(paths.walkStatePath, { ...walkState, assets: assetStates, last_walk_at: nowIso });
   generateBriefingMarkdown();
@@ -12895,7 +13159,7 @@ Commands:
   promote     Preview diff or apply candidate with backup (<name> <candidate> [--apply])
   auto        End-to-end evolve -> holdout Arena -> verify -> summary (<name>)
   walk        Auto-discover and walk stale/changed assets (--all, --dry-run)
-  job         Manage host-agent delegation jobs (list | show <id> | submit <id> --item <item> | finalize <id>)
+  job         Manage host-agent delegation jobs (list | show <id> | submit | submit-batch <id> --file <json> [--finalize] | finalize <id>)
 `;
 function extractGlobalHome(argv) {
   let home = "";
@@ -13272,6 +13536,9 @@ async function main(argv = process.argv.slice(2)) {
           item: { type: "string" },
           output: { type: "string" },
           "output-file": { type: "string" },
+          file: { type: "string" },
+          json: { type: "string" },
+          finalize: { type: "boolean" },
           score: { type: "string" },
           pass: { type: "string" },
           reason: { type: "string" }
@@ -13282,6 +13549,9 @@ async function main(argv = process.argv.slice(2)) {
           item: String(values.item ?? ""),
           output: String(values.output ?? ""),
           outputFile: String(values["output-file"] ?? ""),
+          file: String(values.file ?? ""),
+          jsonInput: String(values.json ?? ""),
+          finalize: Boolean(values.finalize),
           score: values.score !== void 0 ? Number(values.score) : void 0,
           pass: values.pass !== void 0 ? String(values.pass) : void 0,
           reason: String(values.reason ?? ""),

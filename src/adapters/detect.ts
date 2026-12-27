@@ -126,17 +126,30 @@ export function detectHostAgentSession(env: NodeJS.ProcessEnv = process.env): st
   return "";
 }
 
+const cliBinaryCache = new Map<string, DetectedCli | null>();
+
 export function resolveCliBinary(cli: ValidCli, env: NodeJS.ProcessEnv = process.env): DetectedCli | null {
+  const useCache = env === process.env;
+  const cacheKey = useCache ? `${cli}:${env.PATH ?? ""}` : "";
+  if (useCache && cliBinaryCache.has(cacheKey)) {
+    return cliBinaryCache.get(cacheKey) ?? null;
+  }
+
   const binName = cli === "antigravity" ? "agy" : cli;
   const fromPath = whichBinary(binName, env);
   if (fromPath) {
-    return { cli, binaryPath: fromPath, source: "path" };
+    const res: DetectedCli = { cli, binaryPath: fromPath, source: "path" };
+    if (useCache) cliBinaryCache.set(cacheKey, res);
+    return res;
   }
   for (const cand of appBundleCandidates(cli)) {
     if (isExecutable(cand.path)) {
-      return { cli, binaryPath: cand.path, source: cand.source };
+      const res: DetectedCli = { cli, binaryPath: cand.path, source: cand.source };
+      if (useCache) cliBinaryCache.set(cacheKey, res);
+      return res;
     }
   }
+  if (useCache) cliBinaryCache.set(cacheKey, null);
   return null;
 }
 

@@ -121,6 +121,34 @@ function parseJudgeResponse(raw: string): { score: number; pass: boolean; reason
   return { score: 0, pass: false, reason: `Judge parse error: ${text.slice(0, 120)}` };
 }
 
+function parseBatchJudgeResponse(
+  raw: string,
+  expectedCandidates: string[],
+): Record<string, { score: number; pass: boolean; reason: string }> {
+  let text = raw.trim();
+  if (text.startsWith("```")) {
+    text = text.replace(/^```[a-zA-Z0-9_-]*\s*|\s*```$/g, "").trim();
+  }
+  const match = /\{[\s\S]*\}/.exec(text);
+  if (!match) return {};
+  try {
+    const obj = JSON.parse(match[0]);
+    const container = obj.results && typeof obj.results === "object" && !Array.isArray(obj.results) ? obj.results : obj;
+    const out: Record<string, { score: number; pass: boolean; reason: string }> = {};
+    for (const cid of expectedCandidates) {
+      const entry = container[cid];
+      if (!entry || typeof entry !== "object") continue;
+      const score = Math.max(0, Math.min(100, toFloat(entry.score ?? 0)));
+      const pass = typeof entry.pass === "boolean" ? entry.pass : score >= 70;
+      const reason = String(entry.reason ?? "").trim() || "Evaluated by batch judge";
+      out[cid] = { score, pass, reason };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 async function runPool<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results = new Array<R>(items.length);
   let nextIdx = 0;
@@ -181,20 +209,19 @@ export async function cmdArena(args: ArenaArgs): Promise<number> {
   // Support comma-separated --models matrix (e.g. claude:default@low,codex:default@medium)
   if (args.models && args.models.trim()) {
     const targets = args.models.split(",").map((t) => t.trim()).filter(Boolean);
-    let rc = 0;
-    for (const target of targets) {
+    const modelConcurrency = Math.min(targets.length, 3);
+    const codes = await runPool(targets, modelConcurrency, async (target) => {
       const [cliAndModel, eff = ""] = target.split("@");
       const [targetCli, targetModel = ""] = cliAndModel.split(":");
-      const subRc = await cmdArena({
+      return await cmdArena({
         ...args,
         models: "",
         cli: targetCli || args.cli,
         model: targetModel === "default" ? "" : targetModel || args.model,
         effort: eff || args.effort,
       });
-      if (subRc !== 0) rc = subRc;
-    }
-    return rc;
+    });
+    return codes.find((c) => c !== 0) ?? 0;
   }
 
   const assetDir = path.join(paths.assetsDir, args.name);
@@ -290,9 +317,9 @@ export async function cmdArena(args: ArenaArgs): Promise<number> {
     console.log(`\n[host-mode] Created host-agent evaluation job: ${manifest.job_id}`);
     console.log(`  Manifest : ${path.join(paths.jobsDir, `${manifest.job_id}.json`)}`);
     console.log(`  Items    : ${manifest.items.length} prompt(s) (${selectedIds.join(", ")})`);
-    console.log("  Next     : Execute each item via host subagent and submit with:");
-    console.log(`             skill-walker job submit ${manifest.job_id} --item <item_id> --output "<text>"`);
-    console.log(`             skill-walker job finalize ${manifest.job_id}`);
+    console.log("  Next     : Execute each item via host subagent and submit in one shot:");
+    console.log(`             skill-walker job submit-batch ${manifest.job_id} --file <results.json> --finalize`);
+    console.log(`             (or per item: skill-walker job submit ${manifest.job_id} --item <item_id> --output "<text>")`);
     return 0;
   }
 
@@ -311,38 +338,64 @@ export async function cmdArena(args: ArenaArgs): Promise<number> {
   const beforeInputs = promotionInputs(assetDir, suitePath);
   const beforeBundles: Record<string, Record<string, string>> = {};
   const candidateMeta: Record<string, { chars: number; budgetLimits: Record<string, any> }> = {};
+  const candidateTexts: Record<string, string> = {};
+  const candidateBundleMap: Record<string, Record<string, Buffer> | null> = {};
   for (const cid of selectedIds) {
     const cPath = allCandidates[cid];
     if (cPath) {
+      const text = fs.readFileSync(cPath, "utf-8");
+      candidateTexts[cid] = text;
+      candidateBundleMap[cid] = bundleFiles(cPath);
       beforeBundles[cid] = bundleHashes(cPath);
-      candidateMeta[cid] = { chars: fs.readFileSync(cPath, "utf-8").length, budgetLimits: budget.toLimits() };
+      candidateMeta[cid] = { chars: text.length, budgetLimits: budget.toLimits() };
     } else {
+      candidateTexts[cid] = "";
+      candidateBundleMap[cid] = null;
       candidateMeta[cid] = { chars: 0, budgetLimits: budget.toLimits() };
     }
   }
 
+  const judgeResolved = resolveBackend(cfg, args.backend ?? "", judgeCli);
+
   interface Task {
     cid: string;
-    cPath: string | null;
     caseObj: Record<string, string>;
   }
   const tasks: Task[] = [];
   for (const cid of selectedIds) {
     for (const caseObj of cases) {
-      tasks.push({ cid, cPath: allCandidates[cid], caseObj });
+      tasks.push({ cid, caseObj });
     }
   }
 
   const runId = historyId();
   args.arenaRunId = runId;
 
-  const details = await runPool(tasks, jobs, async (task) => {
+  interface GenItem {
+    cid: string;
+    caseId: string;
+    caseInput: string;
+    expected: string;
+    rubric: string;
+    output: string;
+    latencySec: number;
+    usage: Record<string, any>;
+    errMsg: string;
+    judgeKey: string;
+    score: number;
+    pass: boolean;
+    reason: string;
+    judged: boolean;
+  }
+
+  // Phase 1: Parallel candidate generation (with pre-loaded files & content-hash cache)
+  const genItems: GenItem[] = await runPool(tasks, jobs, async (task) => {
     const caseId = String(task.caseObj.id ?? "case");
     const caseInput = String(task.caseObj.input ?? "");
     const expected = String(task.caseObj.expected ?? "");
     const rubric = String(task.caseObj.rubric ?? "Matches expected behavior accurately and concisely");
-    const cText = task.cPath ? fs.readFileSync(task.cPath, "utf-8") : "";
-    const filesMap = task.cPath ? bundleFiles(task.cPath) : null;
+    const cText = candidateTexts[task.cid] ?? "";
+    const filesMap = candidateBundleMap[task.cid] ?? null;
     const prompt = buildGenerationPrompt(task.cid, cText, caseInput);
 
     let output = "";
@@ -371,6 +424,7 @@ export async function cmdArena(args: ArenaArgs): Promise<number> {
         const { result } = await runModelPrompt(cfg, {
           backend: args.backend,
           cli: args.cli,
+          resolved,
           prompt,
           timeoutSec: budget.timeout_sec,
           isolated: true,
@@ -393,69 +447,162 @@ export async function cmdArena(args: ArenaArgs): Promise<number> {
       }
     }
 
+    const judgeKey = errMsg
+      ? ""
+      : makeJudgeKey({
+          judgeCli,
+          judgeModel,
+          judgeEffort,
+          output,
+          expected,
+          rubric,
+          artifacts: usage.artifacts,
+        });
+
     let score = 0;
     let pass = false;
     let reason = errMsg || "";
-    if (!errMsg) {
-      const judgeKey = makeJudgeKey({
-        judgeCli,
-        judgeModel,
-        judgeEffort,
-        output,
-        expected,
-        rubric,
-        artifacts: usage.artifacts,
-      });
-      const cachedJudge = cacheEnabled ? loadCacheEntry(cacheDir, "judge", judgeKey, cacheTtl) : null;
+    let judged = Boolean(errMsg);
+    if (!errMsg && cacheEnabled) {
+      const cachedJudge = loadCacheEntry(cacheDir, "judge", judgeKey, cacheTtl);
       if (cachedJudge) {
         score = toFloat(cachedJudge.score);
         pass = Boolean(cachedJudge.pass);
         reason = String(cachedJudge.reason ?? "");
-      } else {
-        const judgePrompt =
-          "You are a strict, impartial evaluator. Score the response from 0 to 100.\n" +
-          'Respond with RAW JSON ONLY: {"score": 0-100, "pass": true|false, "reason": "one-line reason"}\n\n' +
-          `## Input\n${caseInput}\n\n` +
-          `## Expected\n${expected}\n\n` +
-          `## Rubric\n${rubric}\n\n` +
-          `## Model Output\n${output.slice(0, 8000)}\n`;
-        try {
-          const { result: jRes } = await runModelPrompt(cfg, {
-            backend: args.backend,
-            cli: judgeCli,
-            prompt: judgePrompt,
-            timeoutSec: 90,
-            isolated: true,
-            model: judgeModel,
-            effort: judgeEffort,
-            allowTools: false,
-          });
-          const parsed = parseJudgeResponse(jRes.text);
-          score = parsed.score;
-          pass = parsed.pass;
-          reason = parsed.reason;
-          if (cacheEnabled) saveCacheEntry(cacheDir, "judge", judgeKey, parsed);
-        } catch (err: any) {
-          errMsg = `Judge failed: ${err?.message ?? err}`;
-          reason = errMsg;
-        }
+        judged = true;
       }
     }
 
-    const budgetCheck = budget.check(usage, latencySec, output);
-    const costUsd = computeCostUsd(usage, model, pricing);
     return {
-      candidate: task.cid,
-      case_id: caseId,
-      score,
-      pass: !errMsg && pass,
-      reason,
-      error: errMsg || undefined,
+      cid: task.cid,
+      caseId,
+      caseInput,
+      expected,
+      rubric,
       output,
-      latency_sec: Math.round(latencySec * 100) / 100,
-      cost_usd: Math.round(costUsd * 100000) / 100000,
+      latencySec,
       usage,
-      artifacts: usage.artifacts ?? {},
+      errMsg,
+      judgeKey,
+      score,
+      pass,
+      reason,
+      judged,
+    };
+  });
+
+  // Phase 2: Batch Judge grouped by case_id (reduces judge calls by ~75% when evaluating multiple candidates)
+  const unjudgedByCase = new Map<string, GenItem[]>();
+  for (const item of genItems) {
+    if (item.judged) continue;
+    const list = unjudgedByCase.get(item.caseId) ?? [];
+    list.push(item);
+    unjudgedByCase.set(item.caseId, list);
+  }
+
+  const judgeSingle = async (item: GenItem): Promise<void> => {
+    const judgePrompt =
+      "You are a strict, impartial evaluator. Score the response from 0 to 100.\n" +
+      'Respond with RAW JSON ONLY: {"score": 0-100, "pass": true|false, "reason": "one-line reason"}\n\n' +
+      `## Input\n${item.caseInput}\n\n` +
+      `## Expected\n${item.expected}\n\n` +
+      `## Rubric\n${item.rubric}\n\n` +
+      `## Model Output\n${item.output.slice(0, 8000)}\n`;
+    try {
+      const { result: jRes } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: judgeCli,
+        resolved: judgeResolved,
+        prompt: judgePrompt,
+        timeoutSec: 90,
+        isolated: true,
+        model: judgeModel,
+        effort: judgeEffort,
+        allowTools: false,
+      });
+      const parsed = parseJudgeResponse(jRes.text);
+      item.score = parsed.score;
+      item.pass = parsed.pass;
+      item.reason = parsed.reason;
+      item.judged = true;
+      if (cacheEnabled) saveCacheEntry(cacheDir, "judge", item.judgeKey, parsed);
+    } catch (err: any) {
+      item.errMsg = `Judge failed: ${err?.message ?? err}`;
+      item.reason = item.errMsg;
+      item.judged = true;
+    }
+  };
+
+  await runPool([...unjudgedByCase.values()], jobs, async (group) => {
+    if (group.length === 1) {
+      await judgeSingle(group[0]);
+      return;
+    }
+    const sample = group[0];
+    const perCandCap = Math.max(2000, Math.floor(14000 / group.length));
+    const outputsSection = group
+      .map((item) => `### Candidate: ${item.cid}\n${item.output.slice(0, perCandCap)}`)
+      .join("\n\n");
+    const batchPrompt =
+      "You are a strict, impartial evaluator. Score each candidate response independently from 0 to 100 against the Expected output and Rubric.\n" +
+      'Respond with RAW JSON ONLY matching: {"results": {"<candidate_id>": {"score": 0-100, "pass": true|false, "reason": "one-line reason"}}}\n' +
+      `Required candidate IDs: ${JSON.stringify(group.map((g) => g.cid))}\n\n` +
+      `## Input\n${sample.caseInput}\n\n` +
+      `## Expected\n${sample.expected}\n\n` +
+      `## Rubric\n${sample.rubric}\n\n` +
+      `## Candidate Outputs\n${outputsSection}\n`;
+
+    let parsedBatch: Record<string, { score: number; pass: boolean; reason: string }> = {};
+    try {
+      const { result: jRes } = await runModelPrompt(cfg, {
+        backend: args.backend,
+        cli: judgeCli,
+        resolved: judgeResolved,
+        prompt: batchPrompt,
+        timeoutSec: 120,
+        isolated: true,
+        model: judgeModel,
+        effort: judgeEffort,
+        allowTools: false,
+      });
+      parsedBatch = parseBatchJudgeResponse(jRes.text, group.map((g) => g.cid));
+    } catch {
+      // Fall back to individual judging below
+    }
+
+    const missing: GenItem[] = [];
+    for (const item of group) {
+      const hit = parsedBatch[item.cid];
+      if (hit) {
+        item.score = hit.score;
+        item.pass = hit.pass;
+        item.reason = hit.reason;
+        item.judged = true;
+        if (cacheEnabled) saveCacheEntry(cacheDir, "judge", item.judgeKey, hit);
+      } else {
+        missing.push(item);
+      }
+    }
+    if (missing.length > 0) {
+      await Promise.all(missing.map((m) => judgeSingle(m)));
+    }
+  });
+
+  const details = genItems.map((item) => {
+    const budgetCheck = budget.check(item.usage, item.latencySec, item.output);
+    const costUsd = computeCostUsd(item.usage, model, pricing);
+    return {
+      candidate: item.cid,
+      case_id: item.caseId,
+      score: item.score,
+      pass: !item.errMsg && item.pass,
+      reason: item.reason,
+      error: item.errMsg || undefined,
+      output: item.output,
+      latency_sec: Math.round(item.latencySec * 100) / 100,
+      cost_usd: Math.round(costUsd * 100000) / 100000,
+      usage: item.usage,
+      artifacts: item.usage.artifacts ?? {},
       budget_check: budgetCheck,
     };
   });

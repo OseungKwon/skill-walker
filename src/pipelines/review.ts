@@ -33,7 +33,7 @@ import {
   writeJsonAtomically,
   yamlQuote,
 } from "../core/workspace.js";
-import { listHostJobs, loadHostJob, submitHostJobItem } from "../adapters/host-adapter.js";
+import { HostJobSubmission, listHostJobs, loadHostJob, submitHostJobBatch, submitHostJobItem } from "../adapters/host-adapter.js";
 import { runModelPrompt } from "../adapters/runner.js";
 import { bareVerdict } from "../diagnosis/sleep-model.js";
 import { candidateEntries, promotionInputs, summarizeArenaResults } from "./arena.js";
@@ -371,6 +371,9 @@ export function cmdJob(args: {
   item?: string;
   output?: string;
   outputFile?: string;
+  file?: string;
+  jsonInput?: string;
+  finalize?: boolean;
   score?: number;
   pass?: string;
   reason?: string;
@@ -407,6 +410,45 @@ export function cmdJob(args: {
     });
     const done = updated.items.filter((i) => i.status !== "pending").length;
     console.log(`Submitted ${args.item} (${done}/${updated.items.length}, status=${updated.status})`);
+    return 0;
+  }
+
+  if (args.action === "submit-batch") {
+    if (!args.jobId) {
+      console.error("Error: job submit-batch requires <job_id> and --file <path> or --json <payload>");
+      return 1;
+    }
+    let raw = "";
+    if (args.file) {
+      raw = fs.readFileSync(expandHome(args.file), "utf-8");
+    } else if (args.jsonInput) {
+      raw = args.jsonInput;
+    } else {
+      console.error("Error: provide --file <results.json> or --json '<array>'");
+      return 1;
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err: any) {
+      console.error(`Error: invalid JSON payload: ${err?.message ?? err}`);
+      return 1;
+    }
+    const entries: HostJobSubmission[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.items)
+        ? parsed.items
+        : [];
+    if (entries.length === 0) {
+      console.error("Error: batch payload must be a non-empty JSON array (or { items: [...] })");
+      return 1;
+    }
+    const updated = submitHostJobBatch(args.jobId, entries);
+    const done = updated.items.filter((i) => i.status !== "pending").length;
+    console.log(`Submitted ${entries.length} item(s) in batch (${done}/${updated.items.length}, status=${updated.status})`);
+    if (args.finalize && updated.status === "completed") {
+      return cmdJob({ action: "finalize", jobId: args.jobId, onRefresh: args.onRefresh });
+    }
     return 0;
   }
 
@@ -565,6 +607,6 @@ export function cmdJob(args: {
     return 0;
   }
 
-  console.error(`Error: unknown job action '${args.action}' (expected: list, show, submit, finalize)`);
+  console.error(`Error: unknown job action '${args.action}' (expected: list, show, submit, submit-batch, finalize)`);
   return 1;
 }

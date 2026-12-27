@@ -241,6 +241,33 @@ test("host-agent delegation mode creates job manifest without terminal CLI and a
     const evFin = runWalker(["--home", tmpHome, "job", "finalize", em[1]]);
     assert.equal(evFin.status, 0, evFin.stderr);
     assert.ok(fs.existsSync(path.join(tmpHome, "assets", "host-test", "candidates", "challenger_a", "SKILL.md")));
+
+    // Host job submit-batch --file ... --finalize in a single command
+    const arena2 = runWalker(["--home", tmpHome, "arena", "host-test", "--split", "holdout", "--backend", "host"]);
+    assert.equal(arena2.status, 0, arena2.stderr);
+    const m2 = /Created host-agent evaluation job:\s*(\S+)/.exec(arena2.stdout);
+    assert.ok(m2);
+    const job2 = JSON.parse(runWalker(["--home", tmpHome, "job", "show", m2[1]]).stdout);
+    const batchFile = path.join(tmpHome, "batch-results.json");
+    fs.writeFileSync(
+      batchFile,
+      JSON.stringify(
+        job2.items.map((item) => ({
+          item_id: item.item_id,
+          output: "hello",
+          score: item.candidate === "champion" ? 95 : 80,
+          pass: true,
+          reason: "batch ok",
+        })),
+      ),
+      "utf-8",
+    );
+    const batchRes = runWalker(["--home", tmpHome, "job", "submit-batch", m2[1], "--file", batchFile, "--finalize"]);
+    assert.equal(batchRes.status, 0, batchRes.stderr);
+    assert.match(batchRes.stdout, /Submitted \d+ item\(s\) in batch/);
+    assert.match(batchRes.stdout, /Finalized host job/);
+    const saved2 = JSON.parse(fs.readFileSync(reportPath, "utf-8"));
+    assert.equal(saved2.bare_delta, 15);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
