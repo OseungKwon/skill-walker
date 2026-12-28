@@ -11,7 +11,7 @@
       "name": "skill-walker",
       "source": "./",
       "description": "Audit skill portfolios, benchmark against no-skill baselines, and safely promote streamlined skills.",
-      "version": "0.5.3",
+      "version": "0.6.0",
       "license": "MIT"
     }
   ]
