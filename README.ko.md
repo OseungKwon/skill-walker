@@ -6,7 +6,7 @@
 
 모델이 너무 빨리 좋아지니 지금 프롬프트나 도구를 깎지 말고 다음 모델을 기다리자는 이야기를 **대수면 이론(Big Sleep Theory)**이라고 합니다. 예전 모델의 약점을 메우려고 길게 적어둔 `SKILL.md`와 규칙은 모델이 좋아질수록 응답만 느려지고 매 턴 토큰을 먹는 짐이 됩니다. 반면 내가 풀려는 문제와 통과 기준(평가셋)은 모델이 바뀌어도 그대로 남습니다.
 
-`skill-walker`는 로컬과 프로젝트에 깔린 Claude Code, Codex, Antigravity, Cursor 스킬과 규칙을 점검합니다. 최근 30일 실제 사용 로그를 확인해 안 쓰는 스킬을 찾고, 스킬 없음(`Bare`)과 점수를 비교해 줄이거나 뺄 대상을 가려냅니다. 남길 스킬은 프롬프트를 줄이거나 `scripts/` 코드로 분리한 뒤, Diff를 확인하고 승인할 때만 백업 후 반영합니다.
+`skill-walker`는 로컬과 프로젝트에 깔린 Claude Code, Codex, Antigravity, Cursor 스킬과 규칙을 점검하고 개선합니다. 최근 30일 실제 사용 로그로 안 쓰는 스킬을 찾고, 스킬 없음(`Bare`)과 비교해 축소·삭제 대상을 가려냅니다. 남길 스킬은 실패 원인을 먼저 진단한 뒤 수정안 A(품질 보완 + `references/` 무손실 분리)와 수정안 B(`scripts/` 코드 재설계)를 생성하고, **4중 무손실 대체 게이트(`SAFE_TO_REPLACE`)**와 Diff 승인을 통과할 때만 백업 후 반영합니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.png">
@@ -53,7 +53,10 @@ npx skill-walker promote <스킬이름> challenger_b --apply
 ## 동작 방식
 
 - **스캔 경로**: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.cursor/rules` (`--project`로 현재 레포 포함). 대화 로그는 `~/.skill-walker/cache/usage-index.json`에 증분 캐시합니다. `--ci`는 AI 호출 없이 동작하며 문제 시 `exit 2`로 종료합니다 ([CI 예시](docs/ci-workflow.example.yml)).
+- **4중 무손실 대체 게이트 (`SAFE_TO_REPLACE`)**: `prep`이 원본 `SKILL.md` 섹션·`references/`·`scripts/`를 `inventory.json`으로 추출하고, 복잡도별 평가 개수 3가지 안과 **예상 소요 시간**, 미검증 기능 목록을 안내합니다. `promote --apply`는 (1) 기능 보존 100%(분리 파일의 `SKILL.md` 안내 포인터 포함), (2) 평가 커버리지 100%, (3) 케이스 단위 회귀 0건, (4) 품질 향상 또는 지연 악화 없는 상시 로딩 30% 이상 절감을 모두 충족할 때만 허용합니다.
+- **벤치마크 연동 개선 및 속도 최적화**: `auto`는 수정안 생성 전 현재 스킬의 `dev` 실패 원인을 먼저 수집해 수정안 A·B에 반영하며, 기능 누락 수정안 조기 스킵과 평가 단계 `low` 추론 분리로 실행 시간을 줄입니다.
 - **기본 AI 비교 및 안전장치**: 모든 평가에 스킬 없음(`Bare`)을 포함합니다. 후보 생성 중에는 `evals/holdout.yaml`에 접근할 수 없도록 격리하며, `promote --apply`는 계약과 번들 해시를 확인한 뒤 원본을 백업하고 반영합니다.
+- **재현 가능한 벤치마크**: LLM 채점 편향 없는 결정론적 검증기와 병렬 실행(`--jobs`) 스크립트를 [benchmarks/](benchmarks/README.md)에 제공합니다.
 - **실행 백엔드 (`default_backend: auto`)**:
   1. `host`: Antigravity, Claude Code, Codex 앱, Cursor 채팅 안에서는 `~/.skill-walker/jobs/` 작업 파일로 위임해 중첩 샌드박스 인증 오류를 피합니다.
   2. `cli`: 일반 터미널에서는 `PATH`와 macOS `.app` 번들에서 `claude`, `codex`, `agy`를 찾아 실행합니다.

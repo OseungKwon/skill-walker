@@ -6,7 +6,7 @@
 
 People joke about **the Big Sleep Theory**: why spend time writing prompts today when the next model will make them obsolete? For instructions written to patch yesterday's model weaknesses, that's largely true. Once models improve, stale `SKILL.md` files slow responses down, eat context tokens on every turn, and collide on triggers. What actually carries over across model generations is your problem definition and eval set.
 
-`skill-walker` audits local and project skills (`SKILL.md`) and rules across Claude Code, Codex, Antigravity, and Cursor. It checks 30-day usage from local session logs, benchmarks skills against a no-skill baseline (`Bare`), generates leaner prompts or `scripts/` refactors, and applies changes only after you review the diff.
+`skill-walker` audits and improves local and project skills (`SKILL.md`) and rules across Claude Code, Codex, Antigravity, and Cursor. It checks 30-day usage from local session logs, benchmarks skills against a no-skill baseline (`Bare`), diagnoses dev failures before generating lossless Track A (`references/` split) and Track B (`scripts/` refactor) candidates, and applies changes only after passing the 4-gate **Lossless Replacement Gate** (`SAFE_TO_REPLACE`) and your diff approval.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.png">
@@ -53,7 +53,10 @@ npx skill-walker promote <skill-name> challenger_b --apply
 ## How it works
 
 - **Scan targets**: `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/skills`, `~/.cursor/rules` (`--project` adds repo-local folders). Session usage is cached incrementally in `~/.skill-walker/cache/usage-index.json`. Use `--ci` for 0-LLM-call CI checks (`exit 2` on violations; see [docs/ci-workflow.example.yml](docs/ci-workflow.example.yml)).
+- **Lossless Replacement Gate (`SAFE_TO_REPLACE`)**: `prep` indexes every section, `references/`, and `scripts/` file into `inventory.json`, shows complexity-based eval count options with estimated runtime, and flags uncovered capabilities. `promote --apply` requires: (1) 100% capability preservation (including explicit `SKILL.md` pointers for any moved `references/` or `scripts/`), (2) 100% eval coverage, (3) 0 case-level regressions, and (4) proven quality improvement or ≥30% always-loaded `SKILL.md` reduction without latency regression.
+- **Integrated improvement & speed**: `auto` captures Champion's dev baseline failures before running Track A/B evolution, early-skips candidates that drop capabilities before holdout evaluation, and separates evaluation reasoning effort (`low` by default) from candidate authoring.
 - **No-skill baseline & holdout isolation**: Every benchmark includes `Bare` (no skill). `evals/holdout.yaml` stays inaccessible during candidate generation, and `promote --apply` verifies contracts and bundle hashes before writing with a backup.
+- **Reproducible benchmarks**: Deterministic verifier suites live in [benchmarks/](benchmarks/README.md) with isolated CLI execution and parallel workers (`--jobs`).
 - **Model backends (`default_backend: auto`)**:
   1. `host`: Inside agent chat sessions (Antigravity, Claude Code, Codex App, Cursor), writes job files to `~/.skill-walker/jobs/` to avoid nested sandbox auth issues.
   2. `cli`: Detects `claude`, `codex`, and `agy` in `PATH` or macOS `.app` bundles.
