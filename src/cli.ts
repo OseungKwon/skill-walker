@@ -15,20 +15,34 @@ import { cmdImprove, cmdView, generateBriefingMarkdown } from "./reports/briefin
 declare const __WALKER_VERSION__: string | undefined;
 const VERSION = typeof __WALKER_VERSION__ === "string" ? __WALKER_VERSION__ : "0.0.0-dev";
 
-const HELP = `skill-walker v${VERSION} — don't sleep. use skill-walker.
-Keep your evals. Delete your prompts.
+const HELP_CORE = `skill-walker v${VERSION} — don't sleep. use skill-walker.
+Find which AI skills to delete, and turn the keepers into lean scripts.
 
-Usage:
-  skill-walker [--home <dir>] <command> [options]
-  skill-walker --version | --help
+Quick start (zero setup, 0 LLM calls):
+  skill-walker                                Scan local skills (unused, bloated, duplicates, collisions)
+  skill-walker auto <name>                    Benchmark vs no-skill (Bare), diet or refactor to scripts/
+  skill-walker promote <name> <cand> --apply  Review diff, back up, and apply
 
-Commands:
-  install     Install skill-walker into detected agents (agy, claude, codex, shared) (--target, --link, --clean-duplicates)
+Core commands:
+  discover    Scan local/project skills for unused, bloated, duplicate & colliding skills (default)
+  auto        Benchmark vs no-skill (Bare), generate diet/script candidates, and verify (<name>)
+  promote     Preview diff or apply candidate with backup (<name> <candidate> [--apply])
+  view        Refresh & print BRIEFING.md and per-asset reports (--print, --open)
+  install     Register skill-walker in Antigravity, Claude Code & Codex (--clean-duplicates)
+  doctor      Check Node LTS, local CLIs/.app bundles, host session, APIs & logs
+
+Options:
+  --home <dir>      Override data home (default: ~/.skill-walker)
+  -v, --version     Show version
+  -h, --help        Show this help
+  --help --all      Show all 22 commands (arena, evolve, contract, verify, walk, job, ...)
+`;
+
+const HELP_ALL = `${HELP_CORE}
+Advanced / pipeline commands:
   uninstall   Remove installed skill-walker plugin/skills (--target)
-  discover    Scan local/project skills for Awake/Heavy/Asleep/Friction sleep diagnosis (--ci, --json, --project, --register)
-  doctor      Check Node LTS, CLIs/.app bundles, host agent session, direct APIs, and logs (--json)
   setup       Initialize ~/.skill-walker data home (--force)
-  view        Generate BRIEFING.md and per-asset reports (--print, --open, --output)
+  walk        Auto-discover and walk stale/changed assets (--all, --dry-run)
   list        List registered assets
   status      Summarize engine, data home, pattern cards, and reports
   init        Register a new asset from template (<name> --kind <skill|harness|rule|agent>)
@@ -41,9 +55,6 @@ Commands:
   critic      Run Track C design critique (<name>)
   radar       Update latest harness simplification pattern card (--topic)
   improve     Generate case-by-case improvement summary (<name> [candidate])
-  promote     Preview diff or apply candidate with backup (<name> <candidate> [--apply])
-  auto        End-to-end evolve -> holdout Arena -> verify -> summary (<name>)
-  walk        Auto-discover and walk stale/changed assets (--all, --dry-run)
   job         Manage host-agent delegation jobs (list | show <id> | submit | submit-batch <id> --file <json> [--finalize] | finalize <id>)
 `;
 
@@ -64,8 +75,9 @@ function extractGlobalHome(argv: string[]): { home: string; rest: string[] } {
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   const { home, rest } = extractGlobalHome(argv);
-  if (rest.length === 0 || rest[0] === "-h" || rest[0] === "--help") {
-    console.log(HELP);
+  if (rest[0] === "-h" || rest[0] === "--help" || rest[0] === "help") {
+    const showAll = rest.includes("--all") || rest.includes("-a");
+    console.log(showAll ? HELP_ALL : HELP_CORE);
     return 0;
   }
   if (rest[0] === "-v" || rest[0] === "--version") {
@@ -74,6 +86,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   }
 
   configureHome(resolveHomeDir(home));
+
+  // Default action: running `skill-walker` with no command runs an instant 0-LLM-call scan
+  if (rest.length === 0) {
+    return cmdDiscover({
+      onRefresh: () => generateBriefingMarkdown(),
+    });
+  }
+
   const [command, ...cmdArgs] = rest;
 
   const parse = <T extends Record<string, any>>(options: T) =>
@@ -501,7 +521,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
 
       default:
         console.error(`Unknown command: ${command}\n`);
-        console.log(HELP);
+        console.log(HELP_CORE);
         return 1;
     }
   } catch (err: any) {

@@ -34,7 +34,11 @@ import { cmdVerify } from "./review.js";
 
 const PLACEHOLDER_MARK = "Replace with";
 
-function findLiveSkillFile(name: string): string | null {
+function findLiveSkillFile(name: string, sourcePath?: string): string | null {
+  if (sourcePath) {
+    const resolved = expandHome(sourcePath.trim());
+    if (resolved && isFile(resolved)) return resolved;
+  }
   for (const base of DEFAULT_DISCOVER_DIRS) {
     const cand = path.join(expandHome(base), name, "SKILL.md");
     if (isFile(cand)) return cand;
@@ -47,7 +51,10 @@ export function prepAsset(assetDir: string): string[] {
   const metaPath = path.join(assetDir, "meta.yaml");
   const meta = isFile(metaPath) ? parseYamlMapping(metaPath) : {};
   const entry = path.join(assetDir, String(meta.entry_file ?? "SKILL.md"));
-  const live = findLiveSkillFile(String(meta.name ?? path.basename(assetDir)));
+  const live = findLiveSkillFile(
+    String(meta.name ?? path.basename(assetDir)),
+    typeof meta.source_path === "string" ? meta.source_path : "",
+  );
 
   if (isFile(entry) && fs.statSync(entry).size < 400 && live && fs.statSync(live).size > fs.statSync(entry).size) {
     fs.writeFileSync(entry, fs.readFileSync(live, "utf-8"), "utf-8");
@@ -72,6 +79,9 @@ export function prepAsset(assetDir: string): string[] {
       fs.writeFileSync(evalPath, header.join("") + real.join(""), "utf-8");
       notes.push(`${split}: removed ${blockTexts.length - real.length} placeholder case(s) (${real.length} real kept)`);
     }
+    if (real.length > 0 && real.length < 5) {
+      notes.push(`${split}: small sample (${real.length} case(s); recommend >= 5 to reduce overfitting)`);
+    }
   }
 
   const reqPath = path.join(assetDir, "requirements.json");
@@ -87,6 +97,148 @@ export function prepAsset(assetDir: string): string[] {
   return notes;
 }
 
+export interface EvalCountOption {
+  tier: "light" | "balanced" | "thorough";
+  label: string;
+  dev: number;
+  holdout: number;
+  recommended: boolean;
+  reason: string;
+}
+
+export interface EvalCountRecommendation {
+  complexity: "simple" | "moderate" | "complex";
+  lines: number;
+  chars: number;
+  sections: number;
+  requirements: number;
+  options: EvalCountOption[];
+  recommended: EvalCountOption;
+}
+
+export function recommendEvalCounts(assetDir: string): EvalCountRecommendation {
+  const metaPath = path.join(assetDir, "meta.yaml");
+  const meta = isFile(metaPath) ? parseYamlMapping(metaPath) : {};
+  const entry = path.join(assetDir, String(meta.entry_file ?? "SKILL.md"));
+  const live = findLiveSkillFile(
+    String(meta.name ?? path.basename(assetDir)),
+    typeof meta.source_path === "string" ? meta.source_path : "",
+  );
+  const textFile =
+    isFile(entry) && fs.statSync(entry).size >= 400 ? entry : live ?? (isFile(entry) ? entry : null);
+  const text = textFile ? fs.readFileSync(textFile, "utf-8") : "";
+  const lines = text ? text.split(/\r?\n/).length : 0;
+  const chars = text.length;
+  const sections = (text.match(/^#{2,3}\s+/gm) ?? []).length;
+
+  let requirements = 0;
+  const reqPath = path.join(assetDir, "requirements.json");
+  if (isFile(reqPath)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(reqPath, "utf-8"));
+      if (Array.isArray(data.requirements)) requirements = data.requirements.length;
+    } catch {
+      // ignore invalid contract
+    }
+  }
+
+  const qualitativeHint = /말투|어투|문체|블로그|리뷰|디자인|voice|style|tone|writing|blog|design/i.test(
+    `${meta.name ?? ""} ${meta.description ?? ""}`,
+  );
+
+  let complexity: "simple" | "moderate" | "complex" = "simple";
+  if (lines > 140 || chars > 8000 || requirements >= 7 || sections >= 10 || (qualitativeHint && lines > 80)) {
+    complexity = "complex";
+  } else if (lines > 60 || chars > 3000 || requirements >= 4 || sections >= 5 || qualitativeHint) {
+    complexity = "moderate";
+  }
+
+  const options: EvalCountOption[] =
+    complexity === "simple"
+      ? [
+          {
+            tier: "light",
+            label: "가볍게",
+            dev: 3,
+            holdout: 3,
+            recommended: true,
+            reason: "규칙이 단순해서 기본 3개씩만 잡아도 과적합 위험이 낮아요.",
+          },
+          {
+            tier: "balanced",
+            label: "균형",
+            dev: 5,
+            holdout: 5,
+            recommended: false,
+            reason: "예외 상황까지 조금 더 여유 있게 확인하고 싶을 때 적합해요.",
+          },
+          {
+            tier: "thorough",
+            label: "꼼꼼히",
+            dev: 8,
+            holdout: 8,
+            recommended: false,
+            reason: "여러 프로젝트에서 자주 쓰는 핵심 스킬이라면 권장해요.",
+          },
+        ]
+      : complexity === "moderate"
+        ? [
+            {
+              tier: "light",
+              label: "가볍게",
+              dev: 3,
+              holdout: 3,
+              recommended: false,
+              reason: "빠르게 확인하기 좋지만 경계 사례가 빠질 수 있어요.",
+            },
+            {
+              tier: "balanced",
+              label: "균형",
+              dev: 5,
+              holdout: 5,
+              recommended: true,
+              reason: "규칙과 분기가 여럿이라 5개씩 비교하면 과적합을 줄이기 좋아요.",
+            },
+            {
+              tier: "thorough",
+              label: "꼼꼼히",
+              dev: 8,
+              holdout: 8,
+              recommended: false,
+              reason: "실패 비용이 크거나 결과물 편차가 큰 스킬일 때 적합해요.",
+            },
+          ]
+        : [
+            {
+              tier: "light",
+              label: "가볍게",
+              dev: 4,
+              holdout: 4,
+              recommended: false,
+              reason: "빠른 스모크 확인용이에요. 말투·깊이 같은 미묘한 회귀를 놓칠 수 있어요.",
+            },
+            {
+              tier: "balanced",
+              label: "균형",
+              dev: 6,
+              holdout: 6,
+              recommended: false,
+              reason: "핵심 시나리오와 예외를 고르게 묶기 좋은 기본선이에요.",
+            },
+            {
+              tier: "thorough",
+              label: "꼼꼼히",
+              dev: 8,
+              holdout: 10,
+              recommended: true,
+              reason: "분량이 길거나 말투·품질 같은 정성 기준이 많아, 넉넉히 잡아야 과적합과 톤 변질을 막아요.",
+            },
+          ];
+
+  const recommended = options.find((o) => o.recommended) ?? options[1];
+  return { complexity, lines, chars, sections, requirements, options, recommended };
+}
+
 export function cmdPrep(args: { name: string }): number {
   const assetDir = path.join(paths.assetsDir, args.name);
   if (!isDir(assetDir)) {
@@ -94,8 +246,16 @@ export function cmdPrep(args: { name: string }): number {
     return 1;
   }
   const notes = prepAsset(assetDir);
+  const rec = recommendEvalCounts(assetDir);
   console.log(`Pre-eval prep: ${args.name}`);
   for (const n of notes.length > 0 ? notes : ["Nothing to clean up"]) console.log(`  - ${n}`);
+  console.log(
+    `Recommended eval case counts (complexity: ${rec.complexity}, ${rec.lines} lines, ${rec.sections} sections, ${rec.requirements} requirements):`,
+  );
+  for (const opt of rec.options) {
+    const tag = opt.recommended ? " (recommended)" : "";
+    console.log(`  - ${opt.label}${tag}: dev ${opt.dev} / holdout ${opt.holdout} — ${opt.reason}`);
+  }
   return 0;
 }
 

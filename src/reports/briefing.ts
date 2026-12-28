@@ -151,7 +151,20 @@ export function generateBriefingMarkdown(): { briefingPath: string; content: str
       const rep = latest ? loadJsonState(latest) : null;
       const champ = rep?.summaries?.find((s: any) => s.id === "champion");
       const bare = rep?.summaries?.find((s: any) => s.id === "bare");
-      const bv = bareVerdict(champ?.avg_score, bare?.avg_score);
+      const cChars = Number(champ?.prompt_chars ?? 0);
+      const totalCases = Number(champ?.total ?? 0);
+      const isInvalidReport =
+        Boolean(champ) && ((cChars > 0 && cChars < 400) || (totalCases > 0 && totalCases < 3));
+      const bv = isInvalidReport
+        ? {
+            badge:
+              cChars > 0 && cChars < 400
+                ? "재비교 필요 (빈 원본으로 비교됨)"
+                : `재비교 필요 (케이스 부족: ${totalCases}개)`,
+            delta: null,
+            state: "untested" as const,
+          }
+        : bareVerdict(champ?.avg_score, bare?.avg_score);
       const assetRel = `assets/${name}.md`;
       lines.push(`| [${name}](${assetRel}) | ${meta.kind ?? "skill"} | ${bv.badge} | ${latest ? path.basename(latest) : "-"} |`);
 

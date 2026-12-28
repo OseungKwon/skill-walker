@@ -82,14 +82,21 @@ export function loadBareDeltasForRegistered(): Record<string, number | null> {
     const latest = findLatestHoldoutReport(name);
     if (!latest) continue;
     const rep = loadJsonState(latest);
+    const summaries: any[] = Array.isArray(rep.summaries) ? rep.summaries : [];
+    const champ = summaries.find((s: any) => s.id === "champion");
+    const bare = summaries.find((s: any) => s.id === "bare");
+    // Skip invalid/overfit reports: stub champion (<400 chars) or tiny holdout (<3 cases)
+    if (champ) {
+      const cChars = Number(champ.prompt_chars ?? 0);
+      const total = Number(champ.total ?? 0);
+      if ((cChars > 0 && cChars < 400) || (total > 0 && total < 3)) {
+        continue;
+      }
+    }
     if (typeof rep.bare_delta === "number") {
       deltas[name] = rep.bare_delta;
-    } else if (Array.isArray(rep.summaries)) {
-      const champ = rep.summaries.find((s: any) => s.id === "champion");
-      const bare = rep.summaries.find((s: any) => s.id === "bare");
-      if (champ && bare && typeof champ.avg_score === "number" && typeof bare.avg_score === "number") {
-        deltas[name] = Math.round((champ.avg_score - bare.avg_score) * 10) / 10;
-      }
+    } else if (champ && bare && typeof champ.avg_score === "number" && typeof bare.avg_score === "number") {
+      deltas[name] = Math.round((champ.avg_score - bare.avg_score) * 10) / 10;
     }
   }
   return deltas;
@@ -258,13 +265,24 @@ export function cmdDiscover(args: {
       console.log(`\nRegistered ${added.length} skills: ${added.join(", ")}`);
       args.onRefresh?.();
     }
-  } else if (unreg.length > 0) {
-    const hasCfg = isFile(path.join(paths.homeDir, "walker.yaml"));
-    console.log(
-      hasCfg
-        ? `\nTip: run '${WALKER_CMD} discover --register' to track ${unreg.length} unregistered skills.`
-        : `\nTip: run '${WALKER_CMD} setup' then '${WALKER_CMD} discover --register' to track ${unreg.length} unregistered skills.`,
-    );
+  } else {
+    const topTarget = sleep.priorities[0]?.name;
+    const tips: string[] = [];
+    if (topTarget) {
+      tips.push(
+        `Benchmark vs no-skill (Bare) & refactor to scripts/: ${WALKER_CMD} auto ${topTarget}`,
+      );
+    }
+    if (unreg.length > 0) {
+      const hasCfg = isFile(path.join(paths.homeDir, "walker.yaml"));
+      tips.push(
+        hasCfg
+          ? `Track ${unreg.length} unregistered skill(s): ${WALKER_CMD} discover --register`
+          : `Track ${unreg.length} unregistered skill(s): ${WALKER_CMD} setup && ${WALKER_CMD} discover --register`,
+      );
+    }
+    tips.push(`All commands: ${WALKER_CMD} --help`);
+    console.log(`\nNext:\n${tips.map((t) => `  • ${t}`).join("\n")}`);
   }
   return 0;
 }

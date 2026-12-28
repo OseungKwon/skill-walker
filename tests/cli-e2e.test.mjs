@@ -331,3 +331,57 @@ test("install and uninstall manage Antigravity, Claude Code, and Codex targets c
     fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });
+
+test("no-arg CLI runs instant discover scan and --help tiers core vs --all commands", () => {
+  const fakeHome = makeTmpDir("sw-noarg-");
+  try {
+    const helpCore = runWalker(["--help"]);
+    assert.equal(helpCore.status, 0, helpCore.stderr);
+    assert.match(helpCore.stdout, /Core commands:/);
+    assert.match(helpCore.stdout, /--help --all/);
+    assert.doesNotMatch(helpCore.stdout, /Advanced \/ pipeline commands:/);
+
+    const helpAll = runWalker(["--help", "--all"]);
+    assert.equal(helpAll.status, 0, helpAll.stderr);
+    assert.match(helpAll.stdout, /Advanced \/ pipeline commands:/);
+    assert.match(helpAll.stdout, /\barena\b/);
+
+    // Running with no command executes discover immediately without failing
+    const noArg = runWalker(["--home", fakeHome], { HOME: fakeHome });
+    assert.equal(noArg.status, 0, noArg.stderr);
+    assert.match(noArg.stdout, /skill-walker — don't sleep\. use skill-walker\./);
+    assert.match(noArg.stdout, /Next:/);
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("prep syncs stub SKILL.md from meta.yaml source_path and warns on small sample", () => {
+  const tmpHome = makeTmpDir("sw-prep-source-");
+  const liveDir = path.join(tmpHome, "external-skill");
+  fs.mkdirSync(liveDir, { recursive: true });
+  const liveFile = path.join(liveDir, "SKILL.md");
+  const liveBody = "---\nname: ext-skill\ndescription: External skill\n---\n\n" + "Detailed guideline line.\n".repeat(40);
+  fs.writeFileSync(liveFile, liveBody, "utf-8");
+
+  try {
+    runWalker(["--home", tmpHome, "setup"]);
+    runWalker(["--home", tmpHome, "init", "ext-skill", "--kind", "skill", "--description", "External skill"]);
+    const assetDir = path.join(tmpHome, "assets", "ext-skill");
+    const metaPath = path.join(assetDir, "meta.yaml");
+    const metaRaw = fs.readFileSync(metaPath, "utf-8");
+    fs.writeFileSync(metaPath, metaRaw.replace(/source_path:.*/, `source_path: "${liveFile}"`), "utf-8");
+    runWalker(["--home", tmpHome, "capture", "ext-skill", "--input", "case 1", "--expected", "ok", "--split", "dev"]);
+
+    const prep = runWalker(["--home", tmpHome, "prep", "ext-skill"]);
+    assert.equal(prep.status, 0, prep.stderr);
+    assert.match(prep.stdout, /synced stub asset body from live skill file/);
+    assert.match(prep.stdout, /small sample/);
+    assert.match(prep.stdout, /Recommended eval case counts \(complexity:/);
+    assert.match(prep.stdout, /\(recommended\): dev \d+ \/ holdout \d+/);
+    const syncedBody = fs.readFileSync(path.join(assetDir, "SKILL.md"), "utf-8");
+    assert.equal(syncedBody, liveBody);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

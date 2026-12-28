@@ -55,6 +55,12 @@ export function evaluateFastGate(
   const tScore = Number(candRow.avg_score ?? 0);
   const cChars = Number(champRow.prompt_chars ?? 0);
   const tChars = Number(candRow.prompt_chars ?? 0);
+  if (total < 3) {
+    return [false, `Holdout sample too small (${total} < 3); add more cases to prevent overfitting`, badges];
+  }
+  if (cChars > 0 && cChars < 400 && tChars > cChars * 3) {
+    return [false, `Champion looks like an unsynced stub (${cChars} chars); run prep first`, badges];
+  }
   if (tScore < cScore) return [false, `Score regression (${tScore.toFixed(1)} < Champion ${cScore.toFixed(1)})`, badges];
   if (tScore === cScore && cChars > 0 && tChars > cChars) {
     return [false, `No score gain and longer prompt (${tChars} > ${cChars} chars)`, badges];
