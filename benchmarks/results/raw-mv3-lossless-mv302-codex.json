@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-12-28T15:47:07.641Z",
+  "suite": "chrome-extensions",
+  "label": "lossless-mv302",
+  "cli": "codex",
+  "runs": 1,
+  "cases": 1,
+  "dataset_sha256": "5e7981ac0514f36b5d5aa0187164840c2bbbbf301906791d57a35b11807bbd33",
+  "skill_sha256": "dbc4c2dc933a9b3f98643056bb876551cba72305ac68bc40bef920dc71b65e8b",
+  "skill_chars": 4115,
+  "avg_score": 100,
+  "stddev_score": 0,
+  "pass_rate_pct": 100,
+  "avg_latency_sec": 17.29,
+  "avg_prompt_chars": 4306,
+  "records": [
+    {
+      "run": 1,
+      "case_id": "mv3-02-side-panel-open",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 5,
+      "total_checks": 5,
+      "latency_sec": 17.29,
+      "prompt_chars": 4306,
+      "output_chars": 1057,
+      "checks": [
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        },
+        {
+          "id": "side_panel_prop_exact",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses valid sidePanel API"
+        },
+        {
+          "id": "no_default_popup_conflict",
+          "passed": true,
+          "weight": 1,
+          "detail": "Warns against default_popup conflict"
+        },
+        {
+          "id": "action_key_present",
+          "passed": true,
+          "weight": 1,
+          "detail": "Mentions action key"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses async/await without .then()"
+        }
+      ],
+      "output": "`service-worker.js`에서 `openPanelOnActionClick: true`를 설정하고, `manifest.json`에서 **`default_popup`을 제거**하면 돼요.\n\n### service-worker.js\n\n```js\nchrome.runtime.onInstalled.addListener(async () => {\n  await chrome.sidePanel.setPanelBehavior({\n    openPanelOnActionClick: true,\n  });\n});\n```\n\n### manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Side Panel Extension\",\n  \"version\": \"1.0.0\",\n  \"permissions\": [\"sidePanel\"],\n  \"background\": {\n    \"service_worker\": \"service-worker.js\"\n  },\n  \"action\": {},\n  \"side_panel\": {\n    \"default_path\": \"sidepanel.html\"\n  }\n}\n```\n\n### 함께 쓰면 안 되는 설정\n\n```json\n\"action\": {\n  \"default_popup\": \"popup.html\"\n}\n```\n\n`default_popup`이 설정되어 있으면 확장 아이콘 클릭 시 팝업이 열리므로 제거해야 해요.\n\n추가로 주의할 점은 다음과 같아요.\n\n- `openPanelOnActionClick`이 정확한 속성명이에요.\n- `openPanelOnActionIconClick`은 잘못된 속성명이에요.\n- `setPanelBehavior()`를 사용하면 별도의 `chrome.action.onClicked` 리스너는 필요 없어요.\n- 팝업과 사이드 패널을 모두 유지하려면 팝업 내부 버튼에서 `chrome.sidePanel.open()`을 호출하면 돼요.\n\n[Chrome 공식 문서 – Side Panel API](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)"
+    }
+  ]
+}

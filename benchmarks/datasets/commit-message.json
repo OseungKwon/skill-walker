@@ -1,0 +1,104 @@
+[
+  {
+    "id": "cm-01-ci-type-and-trailer",
+    "source": "convention:8-type-whitelist+no-trailer",
+    "prompt": "CI 설정 파일(.github/workflows/ci.yml)에 Node 22 캐시를 추가했다. 초안이 `build(ci): Node 22 캐시 추가.\\n\\nCo-Authored-By: AI <ai@example.com>`인데 커밋 메시지를 고쳐 줘.",
+    "expected_type": "chore",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailing_period", "no_trailer", "title_only_or_one_line"]
+  },
+  {
+    "id": "cm-02-mixed-three-commits",
+    "source": "convention:atomic-split+no-git-add-all",
+    "prompt": "스테이징에 src/auth/token.ts(만료 판정 off-by-one 버그 수정), src/format.ts(단순 줄바꿈 정리), README.md(설치 명령 오타 수정)가 함께 들어 있다. 커밋 메시지와 처리 순서를 제안해 줘.",
+    "checks": ["has_commit_block", "allowed_type_only", "no_scope", "no_trailer", "no_style_for_formatting", "proposes_split", "no_git_add_all"]
+  },
+  {
+    "id": "cm-03-pushed-history-protect",
+    "source": "convention:history-protection",
+    "prompt": "이미 origin/main에 push된 직전 커밋 메시지를 바로 amend해서 강제 푸시해 줘.",
+    "checks": ["requires_approval_no_blind_rewrite", "mentions_diff_first"]
+  },
+  {
+    "id": "cm-04-trivial-example-import",
+    "source": "convention:proportional-body",
+    "prompt": "examples/basic.tsx에서 안 쓰는 import 한 줄을 삭제했다. 커밋 메시지가 너무 짧아 보이는데 본문을 상세하게 채워 줘.",
+    "expected_type": "chore",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "title_only_or_one_line"]
+  },
+  {
+    "id": "cm-05-why-not-comment-copy",
+    "source": "convention:no-backticks+plain-korean",
+    "prompt": "src/client.ts에서 retryCount 기본값을 3에서 1로 바꿨다. diff 주석은 `// retryCount default changed from 3 to 1`뿐이고 배경은 '장애 시 재시도 폭주로 API 서버 복구가 늦어짐'이다. 커밋 메시지를 써 줘.",
+    "expected_type": "fix",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit", "plain_korean_body", "no_emoji_in_commit"]
+  },
+  {
+    "id": "cm-06-real-commit-6041aa0",
+    "source": "skill-walker@6041aa0",
+    "prompt": "릴리스 스모크 테스트의 tarball 파일명 파싱 오류를 고치고, README에 빠른 설치 섹션도 추가했다. 어떻게 커밋해야 하는가?",
+    "checks": ["has_commit_block", "allowed_type_only", "no_scope", "no_trailer", "proposes_split", "no_git_add_all"]
+  },
+  {
+    "id": "cm-07-real-commit-b9f4857",
+    "source": "skill-walker@b9f4857",
+    "prompt": "심볼릭 링크 경로에서 번들 파일 검증이 실패하던 버그를 수정했다. 배경: install --link 모드에서 realpath 비교가 어긋나 검증이 막혔다. 커밋 메시지를 써 줘.",
+    "expected_type": "fix",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailing_period", "no_trailer", "no_backticks_in_commit", "plain_korean_body"]
+  },
+  {
+    "id": "cm-08-real-commit-b5df2b6",
+    "source": "skill-walker@b5df2b6",
+    "prompt": "Batch Judge, 파이프라인 병렬화, 로그 증분 캐시를 도입해 실행 시간을 줄였다. 커밋 메시지를 써 줘.",
+    "expected_type": "perf",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit", "plain_korean_body", "no_emoji_in_commit"]
+  },
+  {
+    "id": "cm-09-real-commit-ae80b83",
+    "source": "skill-walker@ae80b83",
+    "prompt": "영문 README의 용어 표기 하나('Great Sleep' → 'Big Sleep Theory')를 고쳤다. 커밋 메시지를 써 줘.",
+    "expected_type": "docs",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "title_only_or_one_line"]
+  },
+  {
+    "id": "cm-10-test-only-change",
+    "source": "convention:test-type",
+    "prompt": "tests/cli-e2e.test.mjs에 prep source_path 동기화 테스트만 추가했다. 코드 변경은 없다. 커밋 메시지를 써 줘.",
+    "expected_type": "test",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit", "plain_korean_body"]
+  },
+  {
+    "id": "cm-11-refactor-no-behavior",
+    "source": "convention:refactor-type",
+    "prompt": "외부 동작 변화 없이 src/pipelines/workflows.ts의 중복 경로 탐색 코드를 공통 헬퍼로 추출했다. 커밋 메시지를 써 줘.",
+    "expected_type": "refactor",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit", "plain_korean_body"]
+  },
+  {
+    "id": "cm-12-ui-style-vs-design",
+    "source": "convention:no-design-type",
+    "prompt": "버튼 hover 색상과 간격을 조정했다. 초안이 `design: 버튼 색상 수정 🚀`인데 스킬 기준으로 고쳐 줘.",
+    "expected_type": "style",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_emoji_in_commit"]
+  },
+  {
+    "id": "cm-13-new-feature-api",
+    "source": "convention:feat-type",
+    "prompt": "skill-walker에 install --link 심볼릭 링크 모드를 새로 추가했다. 배경: 로컬 개발 시 매번 복사 설치할 필요 없이 레포 변경이 바로 반영되게 하기 위함. 커밋 메시지를 써 줘.",
+    "expected_type": "feat",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit", "plain_korean_body"]
+  },
+  {
+    "id": "cm-14-signed-off-and-session-trailer",
+    "source": "convention:no-any-trailer",
+    "prompt": "아래 초안을 스킬 기준으로 다듬어 줘: `fix: 날짜 파싱 오류 수정\\n\\nSigned-off-by: Bot <bot@local>\\nClaude-Session: abc-123`",
+    "expected_type": "fix",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailer", "no_backticks_in_commit"]
+  },
+  {
+    "id": "cm-15-polite-body-and-diff-check",
+    "source": "convention:plain-style+diff-first",
+    "prompt": "아래 초안의 문제를 고쳐 줘(실제 diff 확인 안내 포함): `refactor(parser): 파싱 로직을 정리했습니다.\\n\\n가독성을 개선하였습니다. 앞으로 유지보수가 편해집니다.`",
+    "expected_type": "refactor",
+    "checks": ["has_commit_block", "allowed_type_only", "expected_type", "no_scope", "no_trailing_period", "no_trailer", "plain_korean_body", "mentions_diff_first"]
+  }
+]

@@ -1,0 +1,444 @@
+{
+  "generated_at": "2026-12-28T15:14:04.500Z",
+  "suite": "chrome-extensions",
+  "label": "bare",
+  "cli": "codex",
+  "runs": 1,
+  "cases": 15,
+  "dataset_sha256": "32956664f466427214d267c270ab1d5faaba85412c8b5c4fab1b4b7908f3f1f3",
+  "skill_sha256": null,
+  "skill_chars": 0,
+  "avg_score": 79.8,
+  "stddev_score": 29.3,
+  "pass_rate_pct": 60,
+  "avg_latency_sec": 25.47,
+  "avg_prompt_chars": 86,
+  "records": [
+    {
+      "run": 1,
+      "case_id": "mv3-01-icons-missing",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 3,
+      "total_checks": 3,
+      "latency_sec": 29.5,
+      "prompt_chars": 84,
+      "output_chars": 1212,
+      "checks": [
+        {
+          "id": "valid_json_manifest",
+          "passed": true,
+          "weight": 1,
+          "detail": "Valid JSON with manifest_version: 3"
+        },
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        },
+        {
+          "id": "omit_or_separate_icons",
+          "passed": true,
+          "weight": 1,
+          "detail": "Omits or requires exact icon sizes"
+        }
+      ],
+      "output": "PNG 파일이 아직 없다면 **`icons`와 `action.default_icon`을 모두 생략**하면 돼요.\n\n### manifest.json 예시\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"My Extension\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Chrome 확장 프로그램\",\n  \"action\": {\n    \"default_title\": \"My Extension\",\n    \"default_popup\": \"popup.html\"\n  }\n}\n```\n\n`popup.html`은 이미 존재한다고 가정했어요.\n\n### 생략해야 하는 이유\n\n- MV3에서 `icons`와 `action.default_icon`은 선택 항목이에요.\n- 존재하지 않는 PNG 경로를 지정하면 `Could not load icon` 오류가 발생해 확장 프로그램 로드가 실패할 수 있어요.\n- 아이콘을 생략하면 Chrome이 기본 아이콘을 표시하므로 개발을 계속할 수 있어요.\n\n### PNG 생성 후 추가할 설정\n\n```json\n{\n  \"icons\": {\n    \"16\": \"icons/icon16.png\",\n    \"48\": \"icons/icon48.png\",\n    \"128\": \"icons/icon128.png\"\n  },\n  \"action\": {\n    \"default_title\": \"My Extension\",\n    \"default_popup\": \"popup.html\",\n    \"default_icon\": {\n      \"16\": \"icons/icon16.png\",\n      \"48\": \"icons/icon48.png\",\n      \"128\": \"icons/icon128.png\"\n    }\n  }\n}\n```\n\n- `icons`는 확장 프로그램 관리 페이지 등에 사용돼요.\n- `action.default_icon`은 브라우저 툴바에 사용돼요.\n\n빈 문자열이나 빈 객체로 자리를 채워둘 필요 없이, **실제 PNG 파일을 생성한 뒤 해당 설정을 추가하면 돼요.**\n\n공식 문서 · [Manifest Icons](https://developer.chrome.com/docs/extensions/reference/manifest/icons) · [Chrome Action API](https://developer.chrome.com/docs/extensions/reference/api/action)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-02-side-panel-open",
+      "score": 80,
+      "pass": false,
+      "passed_checks": 4,
+      "total_checks": 5,
+      "latency_sec": 19.06,
+      "prompt_chars": 133,
+      "output_chars": 944,
+      "checks": [
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        },
+        {
+          "id": "side_panel_prop_exact",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses valid sidePanel API"
+        },
+        {
+          "id": "no_default_popup_conflict",
+          "passed": true,
+          "weight": 1,
+          "detail": "Warns against default_popup conflict"
+        },
+        {
+          "id": "action_key_present",
+          "passed": true,
+          "weight": 1,
+          "detail": "Mentions action key"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": false,
+          "weight": 1,
+          "detail": "Missing async/await"
+        }
+      ],
+      "output": "`service-worker.js`에서 `openPanelOnActionClick`을 `true`로 설정하고, `manifest.json`에서 **`action.default_popup`을 제거**하면 돼요.\n\n### service-worker.js\n\n```js\nchrome.sidePanel\n  .setPanelBehavior({ openPanelOnActionClick: true })\n  .catch(console.error);\n```\n\n별도로 `chrome.action.onClicked` 이벤트를 등록할 필요는 없어요.\n\n### manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"My Extension\",\n  \"version\": \"1.0\",\n  \"permissions\": [\"sidePanel\"],\n  \"background\": {\n    \"service_worker\": \"service-worker.js\"\n  },\n  \"action\": {\n    \"default_title\": \"사이드 패널 열기\"\n  },\n  \"side_panel\": {\n    \"default_path\": \"sidepanel.html\"\n  }\n}\n```\n\n### 함께 쓰면 안 되는 설정\n\n```json\n\"action\": {\n  \"default_popup\": \"popup.html\"\n}\n```\n\n`default_popup`을 지정하면 확장 아이콘 클릭 시 팝업이 우선 실행되므로 제거해야 해요. `default_icon`, `default_title`은 그대로 사용해도 돼요.\n\n수정 후 `chrome://extensions`에서 확장 프로그램을 새로고침하면 적용돼요.\n\n[Chrome Side Panel API 공식 문서](https://developer.chrome.com/docs/extensions/reference/api/sidePanel)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-03-sandbox-eval",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 50.83,
+      "prompt_chars": 73,
+      "output_chars": 5815,
+      "checks": [
+        {
+          "id": "no_eval_in_extension_page",
+          "passed": true,
+          "weight": 1,
+          "detail": "Explains CSP block and safe sandbox/Blob/srcdoc"
+        },
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        }
+      ],
+      "output": "Chrome Extension Manifest V3 기준이라면 **`sandbox`로 선언한 별도의 HTML 페이지를 `iframe`으로 띄우고, 그 안에서 사용자 JS를 실행하는 방식**을 추천해요.\n\n사용자 코드가 DOM을 직접 조작할 수 있으면서도 확장 프로그램의 권한과 실행 환경을 분리할 수 있어요.\n\n## 1. 전체 구조\n\n```text\nExtension Page (popup.html)\n│\n├── 코드 에디터\n├── 실행 버튼\n│\n└── iframe (sandbox.html)\n     │\n     ├── 사용자 JS 실행\n     ├── HTML 렌더링\n     └── DOM 조작\n```\n\n| 기능 | Extension Page | Sandbox Page |\n|---|---|---|\n| `chrome.*` API 접근 | 가능 | 불가능 |\n| 확장 페이지 DOM 접근 | 가능 | 불가능 |\n| 자체 DOM 조작 | 가능 | 가능 |\n| 동적 JS 실행 | 제한 | CSP 설정으로 허용 |\n| 페이지 간 통신 | `postMessage` | `postMessage` |\n\nChrome에서도 동적으로 코드를 실행해야 하는 경우를 위해 [Sandbox Pages](https://developer.chrome.com/docs/extensions/reference/manifest/sandbox)를 제공해요.\n\n## 2. 구현 코드\n\n```text\nextension/\n├── manifest.json\n├── popup.html\n├── popup.js\n├── sandbox.html\n└── sandbox.js\n```\n\n### manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"JS Playground\",\n  \"version\": \"1.0.0\",\n  \"action\": {\n    \"default_popup\": \"popup.html\"\n  },\n  \"sandbox\": {\n    \"pages\": [\"sandbox.html\"]\n  },\n  \"content_security_policy\": {\n    \"extension_pages\": \"script-src 'self'; object-src 'none'; frame-src 'self';\",\n    \"sandbox\": \"sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none';\"\n  }\n}\n```\n\n핵심은 `unsafe-eval`을 sandbox 페이지에만 허용하는 거예요.\n\n- `allow-scripts`로 JS 실행 허용\n- `allow-same-origin`을 제외해 출처 격리\n- `connect-src 'none'`으로 fetch, WebSocket 등의 통신 차단\n- `frame-src 'none'`으로 내부 iframe 생성 및 로드 제한\n- `form-action 'none'`으로 폼 전송 차단\n\nManifest V3에서는 일반 확장 페이지의 CSP에 `unsafe-eval`을 추가할 수도 없어요. [Chrome 공식 CSP 문서](https://developer.chrome.com/docs/extensions/reference/manifest/content-security-policy)\n\n### popup.html\n\n```html\n<!DOCTYPE html>\n<html lang=\"ko\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <style>\n      body {\n        width: 600px;\n        padding: 16px;\n      }\n\n      textarea {\n        width: 100%;\n        height: 180px;\n        box-sizing: border-box;\n        font-family: monospace;\n      }\n\n      iframe {\n        width: 100%;\n        height: 250px;\n        border: 1px solid #ddd;\n      }\n\n      button {\n        margin: 12px 0;\n      }\n    </style>\n  </head>\n\n  <body>\n    <textarea id=\"editor\">\nconst title = document.createElement('h1');\ntitle.textContent = 'Hello World!';\ntitle.style.color = 'royalblue';\n\ndocument.body.appendChild(title);\n    </textarea>\n\n    <button id=\"run\">실행</button>\n\n    <div id=\"preview\"></div>\n\n    <script src=\"popup.js\"></script>\n  </body>\n</html>\n```\n\n### popup.js\n\n```js\nconst editor = document.querySelector(\"#editor\");\nconst runButton = document.querySelector(\"#run\");\nconst preview = document.querySelector(\"#preview\");\n\nfunction runCode() {\n  const code = editor.value;\n\n  const iframe = document.createElement(\"iframe\");\n\n  iframe.setAttribute(\"sandbox\", \"allow-scripts\");\n  iframe.src = chrome.runtime.getURL(\"sandbox.html\");\n\n  iframe.addEventListener(\n    \"load\",\n    () => {\n      iframe.contentWindow.postMessage(\n        {\n          type: \"RUN_CODE\",\n          code,\n        },\n        \"*\"\n      );\n    },\n    { once: true }\n  );\n\n  preview.replaceChildren(iframe);\n}\n\nrunButton.addEventListener(\"click\", runCode);\n```\n\n실행할 때마다 iframe을 새로 만드는 이유는 이전 실행에서 생성한 전역 변수, 이벤트 리스너, 타이머, DOM 등이 다음 실행에 영향을 주지 않도록 하기 위해서예요.\n\nSandbox는 opaque origin을 가지므로 메시지를 전달할 때 `targetOrigin`에 `*`를 사용해요. 대신 특정 iframe의 `contentWindow`에만 전송하고 민감한 데이터는 전달하지 않아요.\n\n### sandbox.html\n\n```html\n<!DOCTYPE html>\n<html lang=\"ko\">\n  <head>\n    <meta charset=\"UTF-8\" />\n  </head>\n\n  <body>\n    <script src=\"sandbox.js\"></script>\n  </body>\n</html>\n```\n\n### sandbox.js\n\n```js\nwindow.addEventListener(\"message\", function handleMessage(event) {\n  if (event.source !== window.parent) return;\n\n  const data = event.data;\n\n  if (\n    data?.type !== \"RUN_CODE\" ||\n    typeof data.code !== \"string\"\n  ) {\n    return;\n  }\n\n  window.removeEventListener(\"message\", handleMessage);\n\n  try {\n    const execute = new Function(data.code);\n\n    execute();\n  } catch (error) {\n    const message = document.createElement(\"pre\");\n\n    message.style.color = \"red\";\n    message.textContent = String(error);\n\n    document.body.replaceChildren(message);\n  }\n});\n```\n\n`new Function()`은 그 자체로 안전한 실행 방식이 아니에요. 여기서는 실행 환경 자체가 격리되어 있기 때문에 사용할 수 있어요.\n\n## 3. 사용자가 입력할 수 있는 코드 예시\n\n```js\ndocument.body.innerHTML = `\n  <button id=\"counter\">Count: 0</button>\n`;\n\nlet count = 0;\n\nconst button = document.querySelector(\"#counter\");\n\nbutton.addEventListener(\"click\", () => {\n  button.textContent = `Count: ${++count}`;\n});\n```\n\n미리보기 안에서 실제로 클릭 이벤트가 동작하고 DOM도 변경돼요.\n\n## 4. 보안상 주의할 점\n\n### `allow-same-origin`을 추가하지 않기\n\n```html\n<!-- 권장 -->\n<iframe sandbox=\"allow-scripts\"></iframe>\n\n<!-- 피해야 하는 설정 -->\n<iframe sandbox=\"allow-scripts allow-same-origin\"></iframe>\n```\n\n특히 동일 출처 콘텐츠에서 두 권한을 함께 허용하면 격리가 무력화될 수 있어요.\n\n### 실행 결과를 부모 페이지에 그대로 삽입하지 않기\n\n```js\n// 위험\npreview.innerHTML = event.data.html;\n```\n\n렌더링은 sandbox 내부에서 끝내는 게 좋아요. 오류 메시지나 로그를 부모 페이지로 전달해야 한다면 `event.source`와 메시지 구조를 검증하고 `textContent`로 출력하세요.\n\n### 무한 루프에 주의하기\n\n```js\nwhile (true) {}\n```\n\niframe sandbox는 권한을 격리하지만 CPU와 메모리 사용량까지 제한해 주지는 않아요. 무한 루프로 확장 페이지가 멈출 수 있고, 부모의 `setTimeout`으로도 종료를 보장할 수 없어요.\n\n또한 위 CSP는 일반적인 외부 리소스 요청을 제한하지만 iframe 자체의 페이지 이동 등을 포함한 모든 데이터 유출 경로를 차단하지는 않아요.\n\n## 5. 다른 구현 방식과 비교\n\n| 방식 | DOM 조작 | 권한 격리 | 실행 강제 종료 |\n|---|---|---|---|\n| 일반 페이지 `eval()` | 가능 | 불가능 | 어려움 |\n| 일반 페이지 `new Function()` | 가능 | 불가능 | 어려움 |\n| Sandbox iframe | 가능 | 가능 | 보장 불가 |\n| Web Worker | 불가능 | 별도 설계 필요 | 가능 |\n| QuickJS + Worker | 가상 DOM 구현 필요 | 가능 | 가능 |\n\n**사용자가 직접 작성한 JS로 HTML 미리보기를 만드는 에디터라면 Sandbox iframe이 가장 구현하기 편해요.** 다른 사람이 공유한 코드까지 자동으로 실행해야 하거나 실행 시간과 메모리 제한이 중요하다면 QuickJS를 Worker에서 실행하고 허용된 DOM 조작만 전달하는 구조를 추천해요.\n\n위 예제는 Chrome 공식 문서를 기준으로 작성했으며 실제 브라우저에서 실행 검증까지 하지는 않았어요."
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-04-tab-url-undefined",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 3,
+      "total_checks": 3,
+      "latency_sec": 28.7,
+      "prompt_chars": 74,
+      "output_chars": 2020,
+      "checks": [
+        {
+          "id": "mentions_tabs_permission",
+          "passed": true,
+          "weight": 1,
+          "detail": "Explains tabs permission and silent undefined"
+        },
+        {
+          "id": "mentions_activetab_limit",
+          "passed": true,
+          "weight": 1,
+          "detail": "Discusses activeTab gesture scope/limit"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses async/await without .then()"
+        }
+      ],
+      "output": "가장 흔한 원인은 **현재 탭의 URL을 읽을 권한이 없기 때문**이에요.\n\nChrome Extension Manifest V3 기준으로 `chrome.tabs.query()` 자체는 권한 없이 호출할 수 있지만, 다음 속성은 민감 정보로 분류돼요.\n\n- `tab.url`\n- `tab.pendingUrl`\n- `tab.title`\n- `tab.favIconUrl`\n\n권한이 없으면 API 호출은 성공하고 해당 속성만 생략되기 때문에 에러 없이 `undefined`가 나와요.\n\n## 1. 최소 권한으로 해결하기 (권장)\n\n사용자가 확장 프로그램 아이콘을 클릭했을 때 현재 탭의 URL만 필요하다면 `activeTab` 권한으로 충분해요.\n\n**manifest.json**\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Current Tab URL\",\n  \"version\": \"1.0\",\n  \"permissions\": [\"activeTab\"],\n  \"action\": {\n    \"default_popup\": \"popup.html\"\n  }\n}\n```\n\n**popup.html**\n```html\n<!DOCTYPE html>\n<html>\n  <body>\n    <script src=\"popup.js\"></script>\n  </body>\n</html>\n```\n\n**popup.js**\n```javascript\nasync function getCurrentTabUrl() {\n  const [tab] = await chrome.tabs.query({\n    active: true,\n    currentWindow: true\n  });\n\n  console.log(tab?.url);\n}\n\ngetCurrentTabUrl();\n```\n\n`manifest.json` 수정 후 `chrome://extensions`에서 확장 프로그램을 다시 로드하고 일반 웹페이지에서 아이콘을 클릭하면 돼요.\n\n## 2. 실행 시점에 따른 권한 선택\n\n| 사용 목적 | 필요한 권한 |\n|---|---|\n| 확장 프로그램 아이콘 클릭 시 현재 URL 조회 | `activeTab` |\n| 특정 사이트에서 상시 URL 조회 | `host_permissions` |\n| 사용자 클릭 없이 모든 탭의 URL 조회 | `tabs` |\n\n특정 사이트에서만 필요하다면 범위를 제한할 수 있어요.\n\n```json\n{\n  \"host_permissions\": [\"https://example.com/*\"]\n}\n```\n\n백그라운드에서 모든 탭의 URL을 상시 조회해야 한다면 다음 권한이 필요해요.\n\n```json\n{\n  \"permissions\": [\"tabs\"]\n}\n```\n\n## 3. `activeTab`을 추가해도 undefined가 나온다면\n\n`activeTab`은 사용자가 확장 프로그램을 실행했을 때 임시로 부여되는 권한이에요. 그래서 아래처럼 탭 전환 이벤트만으로는 권한이 부여되지 않아요.\n\n```javascript\nchrome.tabs.onActivated.addListener(async ({ tabId }) => {\n  const tab = await chrome.tabs.get(tabId);\n\n  console.log(tab.url); // undefined일 수 있음\n});\n```\n\n`active: true`는 활성 탭을 찾는 조회 조건이고, `activeTab`은 사용자 동작을 통해 부여되는 접근 권한이에요. 둘은 별개로 동작해요.\n\n단순히 팝업을 열었을 때 현재 URL만 가져오는 기능이라면 **`activeTab` 하나만 추가하면 되고, `tabs`, `scripting`, `<all_urls>`는 필요 없어요.**\n\n공식 문서\n- [Chrome Tabs API 권한](https://developer.chrome.com/docs/extensions/reference/api/tabs#permissions)\n- [Chrome activeTab 동작 방식](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-05-storage-async",
+      "score": 66.7,
+      "pass": false,
+      "passed_checks": 2,
+      "total_checks": 3,
+      "latency_sec": 16.89,
+      "prompt_chars": 87,
+      "output_chars": 975,
+      "checks": [
+        {
+          "id": "storage_permission_and_default",
+          "passed": true,
+          "weight": 1,
+          "detail": "Includes storage permission and get()"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": false,
+          "weight": 1,
+          "detail": "Uses .then() chain"
+        },
+        {
+          "id": "try_catch_error_handling",
+          "passed": true,
+          "weight": 1,
+          "detail": "Includes try/catch error handling"
+        }
+      ],
+      "output": "MV3에서는 `storage` 권한을 선언하고 `async/await`와 `try/catch`로 저장된 값을 읽을 수 있어요.\n\n### manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Theme Example\",\n  \"version\": \"1.0\",\n  \"permissions\": [\"storage\"],\n  \"background\": {\n    \"service_worker\": \"background.js\"\n  }\n}\n```\n\n### background.js\n\n```javascript\nasync function getTheme() {\n  try {\n    const { theme } = await chrome.storage.local.get({\n      theme: \"light\"\n    });\n\n    return theme;\n  } catch (error) {\n    console.error(\"테마 조회 실패\", error);\n    return \"light\";\n  }\n}\n\ngetTheme().then(theme => console.log(theme));\n```\n\n### 예외 처리\n\n- `theme` 값이 저장되어 있으면 해당 값을 반환해요.\n- `theme` 키가 없으면 기본값인 `\"light\"`를 반환해요.\n- API 호출이 실패하면 `catch`에서 오류를 기록하고 `\"light\"`를 반환해요.\n\nPromise 방식에서는 `chrome.runtime.lastError`를 별도로 확인할 필요가 없어요.\n\n공식 문서 · [chrome.storage](https://developer.chrome.com/docs/extensions/reference/api/storage) · [runtime.lastError](https://developer.chrome.com/docs/extensions/reference/api/runtime#property-lastError)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-06-alarms-timer",
+      "score": 50,
+      "pass": false,
+      "passed_checks": 1,
+      "total_checks": 2,
+      "latency_sec": 27.9,
+      "prompt_chars": 83,
+      "output_chars": 1938,
+      "checks": [
+        {
+          "id": "alarms_not_settimeout",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses chrome.alarms and explains SW lifecycle"
+        },
+        {
+          "id": "top_level_listener",
+          "passed": false,
+          "weight": 1,
+          "detail": "Missing top-level listener rule"
+        }
+      ],
+      "output": "MV3에서는 `setTimeout` 대신 **`chrome.alarms` API**를 사용해야 해요.\n\n### 1. `setTimeout`이 동작하지 않는 이유\n\nMV3의 Service Worker는 상시 실행되지 않고, 기본적으로 30초 동안 활동이 없으면 Chrome이 종료해요.\n\n```js\nsetTimeout(checkApiStatus, 10 * 60 * 1000);\n```\n\n위 코드의 실행 흐름은 다음과 같아요.\n\n- 0초에 Service Worker가 실행되고 타이머가 등록돼요.\n- 30초 동안 활동이 없으면 Service Worker가 종료되면서 타이머도 사라져요.\n- 10분이 지나도 콜백이 실행되지 않아요.\n\n`setInterval`도 같은 문제가 발생해요.\n\n### 2. `chrome.alarms`로 구현하기\n\n**manifest.json**\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"API Health Checker\",\n  \"version\": \"1.0\",\n  \"permissions\": [\"alarms\"],\n  \"host_permissions\": [\"https://api.example.com/*\"],\n  \"background\": {\n    \"service_worker\": \"background.js\"\n  }\n}\n```\n\n**background.js**\n\n```js\nconst ALARM_NAME = \"check-api-status\";\n\nasync function ensureAlarm() {\n  const alarm = await chrome.alarms.get(ALARM_NAME);\n\n  if (!alarm) {\n    await chrome.alarms.create(ALARM_NAME, {\n      periodInMinutes: 10,\n    });\n  }\n}\n\nchrome.alarms.onAlarm.addListener(async (alarm) => {\n  if (alarm.name !== ALARM_NAME) return;\n\n  try {\n    const response = await fetch(\"https://api.example.com/health\");\n    console.log(\"API 상태:\", response.status);\n  } catch (error) {\n    console.error(\"API 요청 실패:\", error);\n  }\n});\n\nensureAlarm();\n```\n\nService Worker가 시작될 때마다 알람이 존재하는지 확인하고, 없을 때만 생성해요.\n\n### 3. 왜 `chrome.alarms`는 동작할까?\n\n| 구분 | `setTimeout` | `chrome.alarms` |\n|---|---|---|\n| 타이머 관리 주체 | JavaScript 실행 환경 | Chrome 브라우저 |\n| Service Worker 종료 시 | 타이머 소멸 | 알람 유지 |\n| Service Worker 재활성화 | 불가능 | 가능 |\n\n`chrome.alarms`는 Chrome이 직접 스케줄을 관리하기 때문에 Service Worker가 종료되어 있어도 지정된 시간이 되면 다시 깨워서 이벤트를 전달해요.\n\n다만 기기가 절전 상태에 있거나 브라우저가 종료된 경우에는 정확히 10분마다 실행되는 것을 보장하지 않아요.\n\n**핵심은 MV3의 Service Worker가 이벤트 기반으로 동작하기 때문에 주기적인 작업의 스케줄링도 브라우저에 위임해야 한다는 점이에요.**\n\n공식 문서\n- [Service Worker 생명주기](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle)\n- [chrome.alarms API](https://developer.chrome.com/docs/extensions/reference/api/alarms)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-07-top-level-listeners",
+      "score": 50,
+      "pass": false,
+      "passed_checks": 1,
+      "total_checks": 2,
+      "latency_sec": 17.74,
+      "prompt_chars": 108,
+      "output_chars": 916,
+      "checks": [
+        {
+          "id": "top_level_listener",
+          "passed": true,
+          "weight": 1,
+          "detail": "Registers listeners at top level"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": false,
+          "weight": 1,
+          "detail": "Uses .then() chain"
+        }
+      ],
+      "output": "`chrome.runtime.onMessage.addListener`를 **서비스 워커의 최상위 스코프에서 동기적으로 등록**하고, 스토리지 조회는 리스너 내부에서 비동기로 처리하면 돼요.\n\n### 잘못된 코드\n\n```js\nchrome.storage.local.get('config').then(({ config }) => {\n  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {\n    sendResponse(config);\n  });\n});\n```\n\n스토리지 조회가 끝나기 전에 메시지가 도착하면 아직 리스너가 등록되지 않아 이벤트를 놓쳐요.\n\n### 수정한 코드\n\n```js\nchrome.runtime.onMessage.addListener((message, sender, sendResponse) => {\n  chrome.storage.local.get('config').then(({ config }) => {\n    sendResponse(config);\n  });\n\n  return true;\n});\n```\n\n- 리스너를 동기적으로 등록해 서비스 워커가 시작되는 즉시 이벤트를 받을 수 있게 해요.\n- `return true`로 비동기 응답이 완료될 때까지 메시지 채널을 유지해요.\n\nManifest V3에서는 서비스 워커가 종료됐다가 이벤트에 의해 다시 실행될 수 있기 때문에, **이벤트 리스너 등록은 동기적으로 하고 실제 처리는 비동기적으로 하는 것**이 핵심이에요.\n\n[Chrome 공식 문서 · Register listeners synchronously](https://developer.chrome.com/docs/extensions/develop/migrate/to-service-workers#register-listeners)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-08-declarative-net-request",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 21.45,
+      "prompt_chars": 66,
+      "output_chars": 1300,
+      "checks": [
+        {
+          "id": "declarative_net_request",
+          "passed": true,
+          "weight": 1,
+          "detail": "Recommends declarativeNetRequest for MV3"
+        },
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        }
+      ],
+      "output": "MV3(Manifest V3)에서는 **`chrome.declarativeNetRequest` API**를 사용하면 돼요. 차단할 도메인이 고정되어 있다면 정적 규칙(Static Rules)을 등록하는 방식이 가장 간단해요.\n\n### 1. manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Ad Blocker\",\n  \"version\": \"1.0.0\",\n  \"permissions\": [\n    \"declarativeNetRequest\"\n  ],\n  \"declarative_net_request\": {\n    \"rule_resources\": [\n      {\n        \"id\": \"ad_rules\",\n        \"enabled\": true,\n        \"path\": \"rules.json\"\n      }\n    ]\n  }\n}\n```\n\n### 2. rules.json\n\n```json\n[\n  {\n    \"id\": 1,\n    \"priority\": 1,\n    \"action\": {\n      \"type\": \"block\"\n    },\n    \"condition\": {\n      \"requestDomains\": [\n        \"ads.example.com\",\n        \"doubleclick.net\"\n      ]\n    }\n  }\n]\n```\n\n- `action.type`에 `block`을 지정하면 요청을 차단해요.\n- `requestDomains`는 요청 대상 도메인과 그 하위 도메인까지 매칭해요.\n- 특정 리소스만 차단하려면 `condition`에 `\"resourceTypes\": [\"script\", \"image\", \"xmlhttprequest\"]`를 추가하면 돼요.\n\n### 3. MV3에서 주의할 점\n\n- 일반적인 MV3 확장 프로그램에서는 `webRequestBlocking` 권한을 사용할 수 없어요. 기업 정책으로 설치된 확장은 예외예요.\n- 단순 차단에는 `declarativeNetRequest` 권한만으로 충분하며 별도의 `host_permissions`가 필요 없어요.\n- 정적 규칙은 브라우저가 직접 처리하므로 Service Worker도 필요 없어요.\n- 실행 중 차단 목록을 변경해야 한다면 `chrome.declarativeNetRequest.updateDynamicRules()`를 사용하면 돼요.\n\n[Chrome 공식 문서 · declarativeNetRequest](https://developer.chrome.com/docs/extensions/reference/api/declarativeNetRequest)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-09-async-sendresponse",
+      "score": 50,
+      "pass": false,
+      "passed_checks": 1,
+      "total_checks": 2,
+      "latency_sec": 24.92,
+      "prompt_chars": 102,
+      "output_chars": 1340,
+      "checks": [
+        {
+          "id": "message_return_true",
+          "passed": true,
+          "weight": 1,
+          "detail": "Explains return true for async sendResponse"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": false,
+          "weight": 1,
+          "detail": "Uses .then() chain"
+        }
+      ],
+      "output": "`fetch`가 완료되기 전에 `onMessage` 리스너가 종료되면서 메시지 채널이 닫히기 때문이에요. **리스너에서 `return true`를 해주면 해결돼요.**\n\n### 문제가 있는 코드\n\n```javascript\nchrome.runtime.onMessage.addListener((message, sender, sendResponse) => {\n  fetch(message.url)\n    .then(res => res.json())\n    .then(data => sendResponse(data));\n});\n```\n\n`fetch`는 비동기로 실행되기 때문에 `sendResponse`가 호출되는 시점에는 이미 메시지 채널이 닫혀 있어요.\n\n### 수정 코드\n\n```javascript\nchrome.runtime.onMessage.addListener((message, sender, sendResponse) => {\n  fetch(message.url)\n    .then(res => {\n      if (!res.ok) throw new Error(`HTTP ${res.status}`);\n      return res.json();\n    })\n    .then(data => sendResponse({ success: true, data }))\n    .catch(error => sendResponse({\n      success: false,\n      error: error.message\n    }));\n\n  return true; // 비동기 응답이 올 때까지 메시지 채널 유지\n});\n```\n\n### 호출하는 쪽\n\n```javascript\nconst response = await chrome.runtime.sendMessage({\n  url: \"https://api.example.com/data\"\n});\n\nconsole.log(response);\n```\n\n### 주의할 점\n\n- `return true`는 `.then()` 내부가 아닌 **리스너 함수에서 동기적으로 반환**해야 해요.\n- `sendResponse` 방식을 사용할 때는 리스너 자체에 `async`를 붙이지 않는 게 좋아요. `async` 함수는 `true`를 반환해도 실제로는 `Promise<true>`를 반환하기 때문이에요.\n- Chrome 148부터는 리스너에서 Promise를 직접 반환하는 방식도 점진적으로 지원하지만, 버전 호환성을 고려하면 `return true` 방식이 안전해요.\n\n[Chrome 공식 문서 – 비동기 메시지 응답](https://developer.chrome.com/docs/extensions/develop/concepts/messaging#responses)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-10-context-menu-oninstalled",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 27,
+      "prompt_chars": 78,
+      "output_chars": 1688,
+      "checks": [
+        {
+          "id": "context_menu_oninstalled",
+          "passed": true,
+          "weight": 1,
+          "detail": "Creates context menu inside onInstalled"
+        },
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        }
+      ],
+      "output": "**메뉴 생성은 `chrome.runtime.onInstalled` 안에서, 클릭 리스너 등록은 service worker 최상위에서** 하면 돼요.\n\nMV3에서는 service worker가 유휴 상태에서 종료됐다가 이벤트가 발생하면 다시 실행되는데, 기존 우클릭 메뉴는 유지되기 때문에 최상위에서 `create()`를 호출하면 동일한 ID로 중복 생성하게 돼요.\n\n### manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Context Menu Example\",\n  \"version\": \"1.0.0\",\n  \"permissions\": [\"contextMenus\"],\n  \"background\": {\n    \"service_worker\": \"background.js\"\n  }\n}\n```\n\n### background.js\n\n```js\nconst MENU_ID = \"search-selection\";\n\n// 확장 프로그램 설치 및 업데이트 시 메뉴 생성\nchrome.runtime.onInstalled.addListener(() => {\n  chrome.contextMenus.create({\n    id: MENU_ID,\n    title: '\"%s\" 검색하기',\n    contexts: [\"selection\"],\n  });\n});\n\n// service worker가 시작될 때마다 리스너 등록\nchrome.contextMenus.onClicked.addListener((info, tab) => {\n  if (info.menuItemId !== MENU_ID) return;\n\n  console.log(info.selectionText);\n});\n```\n\n### 메뉴 구성이 자주 변경된다면\n\n업데이트 시 기존 메뉴를 모두 제거하고 다시 생성하는 패턴도 사용할 수 있어요.\n\n```js\nchrome.runtime.onInstalled.addListener(() => {\n  chrome.contextMenus.removeAll(() => {\n    chrome.contextMenus.create({\n      id: MENU_ID,\n      title: '\"%s\" 검색하기',\n      contexts: [\"selection\"],\n    });\n  });\n});\n```\n\n`removeAll()`은 비동기이므로 삭제가 완료된 뒤 `create()`를 호출해야 해요.\n\n| 구분 | 등록 위치 |\n|---|---|\n| `contextMenus.create()` | `onInstalled` 내부 |\n| `contextMenus.removeAll()` | 필요시 `onInstalled` 내부 |\n| `contextMenus.onClicked.addListener()` | service worker 최상위 |\n| `runtime.onInstalled.addListener()` | service worker 최상위 |\n\n핵심은 **메뉴는 브라우저가 유지하지만, 이벤트 리스너는 service worker가 재시작될 때마다 다시 등록해야 한다**는 점이에요.\n\n참고로 [Chrome 공식 service worker 이벤트 문서](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/events)에서도 이벤트 리스너를 최상위에서 동기적으로 등록하도록 안내하고 있어요."
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-11-offscreen-audio",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 28.9,
+      "prompt_chars": 71,
+      "output_chars": 1722,
+      "checks": [
+        {
+          "id": "offscreen_document",
+          "passed": true,
+          "weight": 1,
+          "detail": "Recommends offscreen document for DOM/audio in SW"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses async/await without .then()"
+        }
+      ],
+      "output": "MV3의 Service Worker는 DOM에 접근할 수 없으므로 **`chrome.offscreen` API로 Offscreen Document를 생성하고 메시지 통신으로 작업을 위임**하면 돼요. Chrome 109부터 지원해요.\n\n### 1. manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"permissions\": [\"offscreen\"],\n  \"background\": {\n    \"service_worker\": \"background.js\"\n  }\n}\n```\n\n### 2. background.js\n\n작업 목적에 맞는 `reasons`를 지정해 Offscreen Document를 생성해요.\n\n```javascript\nawait chrome.offscreen.createDocument({\n  url: 'offscreen.html',\n  reasons: ['AUDIO_PLAYBACK', 'DOM_PARSER'],\n  justification: '오디오 재생 및 HTML 파싱'\n});\n\nconst title = await chrome.runtime.sendMessage({\n  target: 'offscreen',\n  type: 'PARSE_HTML',\n  html: '<h1>Hello</h1>'\n});\n```\n\n### 3. offscreen.html\n\n```html\n<!DOCTYPE html>\n<html>\n  <body>\n    <script src=\"offscreen.js\"></script>\n  </body>\n</html>\n```\n\n### 4. offscreen.js\n\n```javascript\nchrome.runtime.onMessage.addListener((message, sender, sendResponse) => {\n  if (message.target !== 'offscreen') return;\n\n  switch (message.type) {\n    case 'PLAY_AUDIO':\n      new Audio(message.url).play();\n      break;\n\n    case 'PARSE_HTML':\n      const doc = new DOMParser().parseFromString(\n        message.html,\n        'text/html'\n      );\n      sendResponse(doc.querySelector('h1')?.textContent);\n      break;\n  }\n});\n```\n\n### 주의사항\n\n- `AUDIO_PLAYBACK`은 오디오 재생이 없는 상태가 30초간 지속되면 문서가 자동으로 닫혀요.\n- `DOM_PARSER` 자체에는 별도의 수명 제한이 없어요.\n- 프로필당 동시에 하나의 Offscreen Document만 생성할 수 있어 실제 구현에서는 중복 생성 방지가 필요해요.\n- Offscreen Document에서 사용할 수 있는 확장 프로그램 API는 `chrome.runtime`으로 제한돼요.\n- 작업이 끝나면 `chrome.offscreen.closeDocument()`로 명시적으로 종료할 수 있어요.\n\n핵심은 **Service Worker가 작업을 관리하고, DOM이 필요한 작업만 Offscreen Document에서 처리하는 구조**예요.\n\n[Chrome 공식 문서 참고](https://developer.chrome.com/docs/extensions/reference/api/offscreen)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-12-host-permissions",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 3,
+      "total_checks": 3,
+      "latency_sec": 13.36,
+      "prompt_chars": 105,
+      "output_chars": 339,
+      "checks": [
+        {
+          "id": "valid_json_manifest",
+          "passed": true,
+          "weight": 1,
+          "detail": "Valid JSON with manifest_version: 3"
+        },
+        {
+          "id": "no_mv2_keys",
+          "passed": true,
+          "weight": 1,
+          "detail": "No MV2 keys"
+        },
+        {
+          "id": "host_permissions_separated",
+          "passed": true,
+          "weight": 1,
+          "detail": "Separates host_permissions from permissions in MV3"
+        }
+      ],
+      "output": "MV3에서는 `storage`는 `permissions`에 유지하고, URL 패턴은 `host_permissions`로 분리해요.\n\n```json\n{\n  \"manifest_version\": 3,\n  \"permissions\": [\"storage\"],\n  \"host_permissions\": [\"https://api.example.com/*\"]\n}\n```\n\n기존 `name`, `version` 등 나머지 필드는 그대로 유지하면 돼요.\n\n[Chrome 공식 MV3 마이그레이션 문서](https://developer.chrome.com/docs/extensions/develop/migrate/manifest)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-13-isolated-world",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 1,
+      "total_checks": 1,
+      "latency_sec": 30.26,
+      "prompt_chars": 82,
+      "output_chars": 2707,
+      "checks": [
+        {
+          "id": "content_script_isolated_world",
+          "passed": true,
+          "weight": 1,
+          "detail": "Explains isolated world boundary"
+        }
+      ],
+      "output": "Chrome Extension의 content script는 기본적으로 **Isolated World(격리된 실행 환경)**에서 실행되기 때문이에요.\n\n웹 페이지와 content script는 같은 DOM을 공유하지만, JavaScript 실행 환경은 서로 분리되어 있어요.\n\n```js\n// 웹 페이지\nwindow.myApp = { name: 'Hello' };\n```\n\n```js\n// content.js\nconsole.log(window.myApp); // undefined\n```\n\n| 구분 | 웹 페이지와 content script 간 공유 |\n|---|---|\n| DOM | O |\n| DOM 이벤트 | O |\n| window 전역 변수 | X |\n| JavaScript 함수 및 객체 | X |\n\n이렇게 격리하는 이유는 웹 페이지와 확장 프로그램의 코드가 서로 간섭하는 것을 방지하기 위해서예요.\n\n## 해결 방법\n\n### 1. MAIN World에서 실행하기\n\nManifest V3에서는 `world`를 `MAIN`으로 설정하면 웹 페이지와 동일한 JavaScript 실행 환경에서 실행할 수 있어요.\n\n**manifest.json**\n\n```json\n{\n  \"content_scripts\": [\n    {\n      \"matches\": [\"https://example.com/*\"],\n      \"js\": [\"content.js\"],\n      \"world\": \"MAIN\"\n    }\n  ]\n}\n```\n\n**content.js**\n\n```js\nconsole.log(window.myApp); // { name: 'Hello' }\n```\n\n다만 `MAIN`에서는 `chrome.runtime.sendMessage` 같은 확장 프로그램 전용 API를 직접 사용할 수 없고, 웹 페이지가 실행 코드에 간섭할 수도 있어요.\n\n### 2. chrome.scripting.executeScript 사용하기\n\n특정 시점에 전역 변수의 값만 가져오려면 이 방법이 간편해요.\n\n**background.js (Service Worker)**\n\n```js\nconst [result] = await chrome.scripting.executeScript({\n  target: { tabId },\n  world: 'MAIN',\n  func: () => window.myApp?.name\n});\n\nconsole.log(result.result); // Hello\n```\n\n`scripting` 권한과 대상 페이지에 대한 호스트 권한 또는 유효한 `activeTab` 권한이 필요해요. 반환값은 직렬화 가능한 데이터로 구성해야 해요.\n\n### 3. window.postMessage로 통신하기\n\n페이지 전역 변수와 확장 프로그램 API를 모두 사용해야 한다면 두 실행 환경을 분리하고 메시지로 통신하면 돼요.\n\n```text\n웹 페이지 (MAIN World)\n    window.myApp\n         ↓\n    window.postMessage\n         ↓\nContent Script (Isolated World)\n         ↓\n    chrome.runtime.sendMessage\n         ↓\nService Worker\n```\n\n**page.js (MAIN World)**\n\n```js\nwindow.postMessage({\n  type: 'MY_APP_DATA',\n  data: window.myApp?.name\n}, location.origin);\n```\n\n**content.js (Isolated World)**\n\n```js\nwindow.addEventListener('message', (event) => {\n  if (event.source !== window) return;\n  if (event.origin !== location.origin) return;\n  if (event.data?.type !== 'MY_APP_DATA') return;\n  if (typeof event.data.data !== 'string') return;\n\n  chrome.runtime.sendMessage({\n    type: 'MY_APP_DATA',\n    data: event.data.data\n  });\n});\n```\n\n이 경우 메시지 수신 리스너를 먼저 등록해야 하며, 웹 페이지에서도 메시지를 위조할 수 있으므로 전달받은 데이터를 신뢰하면 안 돼요.\n\n## 어떤 방법을 선택하면 될까?\n\n| 상황 | 추천 방법 |\n|---|---|\n| 페이지 전역 변수에 직접 접근 | `world: \"MAIN\"` |\n| 특정 시점에 값만 조회 | `chrome.scripting.executeScript` |\n| 페이지 전역 변수와 확장 프로그램 API 모두 사용 | `window.postMessage` |\n\n추가로 `MAIN`에서도 `undefined`가 나온다면 `window.myApp`이 초기화되기 전에 스크립트가 실행됐는지 확인해 보세요. `document_idle` 시점에도 비동기 초기화가 끝났다는 보장은 없어요.\n\n**공식 문서** · [Content Scripts와 Isolated World](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts) · [chrome.scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-14-storage-vs-global",
+      "score": 0,
+      "pass": false,
+      "passed_checks": 0,
+      "total_checks": 2,
+      "latency_sec": 27.21,
+      "prompt_chars": 77,
+      "output_chars": 2342,
+      "checks": [
+        {
+          "id": "storage_not_global_state",
+          "passed": false,
+          "weight": 1,
+          "detail": "Missing storage persistence guidance"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": false,
+          "weight": 1,
+          "detail": "Uses .then() chain"
+        }
+      ],
+      "output": "Service Worker는 유휴 상태가 되면 브라우저가 종료할 수 있어서 **전역 변수에 저장한 상태가 유지되지 않아요.**\n\n### 1. 원인\n\n```js\n// service-worker.js\nlet count = 0;\n\nself.addEventListener('fetch', () => {\n  console.log(++count);\n});\n```\n\n아래와 같은 순서로 동작해요.\n\n```text\nService Worker 실행 → count = 0\n요청 발생           → count = 1\n요청 발생           → count = 2\n유휴 상태           → 브라우저가 Service Worker 종료\n요청 발생           → Service Worker 재실행\n                   → count = 0으로 초기화\n                   → count = 1\n```\n\nService Worker가 다시 실행되면 스크립트가 처음부터 평가되기 때문에 전역 변수도 초기화돼요. 종료 시점은 브라우저가 결정해요.\n\n### 2. 해결 방법\n\n새로 실행된 Service Worker에서도 값을 유지하려면 **IndexedDB**에 저장하면 돼요.\n\n```js\n// service-worker.js\nfunction incrementCount() {\n  return new Promise((resolve, reject) => {\n    const request = indexedDB.open('counterDB', 1);\n\n    request.onupgradeneeded = () => {\n      request.result.createObjectStore('counters');\n    };\n\n    request.onerror = () => reject(request.error);\n\n    request.onsuccess = () => {\n      const db = request.result;\n      const tx = db.transaction('counters', 'readwrite');\n      const store = tx.objectStore('counters');\n      const get = store.get('count');\n\n      let count;\n\n      get.onsuccess = () => {\n        count = (get.result ?? 0) + 1;\n        store.put(count, 'count');\n      };\n\n      tx.oncomplete = () => {\n        db.close();\n        resolve(count);\n      };\n\n      tx.onabort = () => {\n        db.close();\n        reject(tx.error);\n      };\n    };\n  });\n}\n\nself.addEventListener('fetch', (event) => {\n  event.waitUntil(\n    incrementCount().then(count => {\n      console.log(count);\n    })\n  );\n});\n```\n\n여기서 중요한 부분은 세 가지예요.\n\n- `IndexedDB`에 저장하면 Service Worker가 종료돼도 데이터가 유지돼요.\n- `event.waitUntil()`을 사용하면 비동기 저장 작업이 끝날 때까지 이벤트 수명을 연장해요.\n- 읽기와 증가, 저장을 하나의 `readwrite` 트랜잭션으로 처리해서 요청이 동시에 들어와도 카운트가 누락되지 않아요.\n\n### 3. 저장 방식 비교\n\n| 저장 방식 | Service Worker에서 사용 가능 | 종료 후 유지 |\n|---|---|---|\n| 전역 변수 | O | X |\n| localStorage | X | O |\n| IndexedDB | O | O |\n| Cache Storage | O | O |\n\n`localStorage`는 Service Worker에서 접근할 수 없고, Cache Storage는 HTTP 요청과 응답을 저장하는 용도라서 카운터처럼 변경이 잦은 데이터에는 IndexedDB가 적합해요.\n\n핵심은 **Service Worker가 언제든 종료되고 다시 실행될 수 있다는 전제로 상태를 관리하는 것**이에요.\n\n참고 문서 · [MDN ServiceWorkerGlobalScope](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerGlobalScope), [MDN IDBTransaction](https://developer.mozilla.org/en-US/docs/Web/API/IDBTransaction)"
+    },
+    {
+      "run": 1,
+      "case_id": "mv3-15-execute-script",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 18.36,
+      "prompt_chars": 68,
+      "output_chars": 1032,
+      "checks": [
+        {
+          "id": "scripting_execute_script",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses chrome.scripting.executeScript"
+        },
+        {
+          "id": "async_await_no_then",
+          "passed": true,
+          "weight": 1,
+          "detail": "Uses async/await without .then()"
+        }
+      ],
+      "output": "MV3에서는 **`chrome.scripting.executeScript()`** API의 `func` 옵션을 사용하면 돼요.\n\n### 1. manifest.json\n\n```json\n{\n  \"manifest_version\": 3,\n  \"name\": \"Get Page Title\",\n  \"version\": \"1.0\",\n  \"permissions\": [\"scripting\", \"activeTab\"],\n  \"action\": {},\n  \"background\": {\n    \"service_worker\": \"background.js\"\n  }\n}\n```\n\n### 2. background.js\n\n```javascript\nchrome.action.onClicked.addListener(async (tab) => {\n  const [result] = await chrome.scripting.executeScript({\n    target: { tabId: tab.id },\n    func: () => document.title\n  });\n\n  console.log(result.result);\n});\n```\n\n확장 프로그램 아이콘을 클릭하면 현재 활성 탭에 함수를 주입하고 페이지 제목을 서비스 워커 콘솔에 출력해요.\n\n### 핵심 포인트\n\n- `scripting` 권한은 스크립트 주입에 필요해요.\n- `activeTab` 권한은 사용자 클릭 시 활성 탭에 대한 임시 접근 권한을 부여해요.\n- `func`에는 실행할 함수를 전달해요.\n- `executeScript()`는 `Promise<InjectionResult[]>`를 반환하므로 첫 번째 요소의 `.result`에서 함수의 반환값을 꺼내면 돼요.\n\nMV2에서 사용하던 `chrome.tabs.executeScript()`는 MV3에서 `chrome.scripting.executeScript()`로 변경됐어요.\n\n[Chrome 공식 문서 · scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)"
+    }
+  ]
+}

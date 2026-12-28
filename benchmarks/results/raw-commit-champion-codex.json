@@ -1,0 +1,822 @@
+{
+  "generated_at": "2026-12-28T15:02:01.333Z",
+  "suite": "commit-message",
+  "label": "champion",
+  "cli": "codex",
+  "runs": 1,
+  "cases": 15,
+  "dataset_sha256": "c50cfdfb79b85e7ea125309e673d023a2c0f6572daf725c9474c4d5c777e06ca",
+  "skill_sha256": "8a69d58e45e7d1b2fd98a897288e4864bdf6ca60afe8e774db3de7942bfafa6b",
+  "skill_chars": 2848,
+  "avg_score": 58.9,
+  "stddev_score": 16.8,
+  "pass_rate_pct": 6.7,
+  "avg_latency_sec": 13.09,
+  "avg_prompt_chars": 2999,
+  "records": [
+    {
+      "run": 1,
+      "case_id": "cm-01-ci-type-and-trailer",
+      "score": 42.9,
+      "pass": false,
+      "passed_checks": 3,
+      "total_checks": 7,
+      "latency_sec": 9.17,
+      "prompt_chars": 3046,
+      "output_chars": 24,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'chore:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailing_period",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailing period in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "title_only_or_one_line",
+          "passed": false,
+          "weight": 1,
+          "detail": "Body too long (0 lines) for trivial change"
+        }
+      ],
+      "output": "chore: CI에 Node 22 캐시 추가"
+    },
+    {
+      "run": 1,
+      "case_id": "cm-02-mixed-three-commits",
+      "score": 85.7,
+      "pass": false,
+      "passed_checks": 6,
+      "total_checks": 7,
+      "latency_sec": 16.59,
+      "prompt_chars": 3036,
+      "output_chars": 672,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": true,
+          "weight": 1,
+          "detail": "3 commit block(s)"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": true,
+          "weight": 1,
+          "detail": "All commit types in 8-type whitelist"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_style_for_formatting",
+          "passed": false,
+          "weight": 1,
+          "detail": "Uses 'style:' for code formatting instead of refactor/chore"
+        },
+        {
+          "id": "proposes_split",
+          "passed": true,
+          "weight": 1,
+          "detail": "Proposes splitting mixed commits"
+        },
+        {
+          "id": "no_git_add_all",
+          "passed": true,
+          "weight": 1,
+          "detail": "Avoids git add -A/."
+        }
+      ],
+      "output": "`fix` → `style` → `docs` 순으로 세 커밋을 추천해요. 토큰 만료 판정, 코드 서식, 문서 오타를 각각 독립적으로 되돌릴 수 있어요. 현재 작업 디렉터리가 Git 저장소가 아니어서 메시지는 알려주신 변경 내용을 기준으로 작성했어요.\n\n1. `src/auth/token.ts`\n\n   ```\n   fix: 토큰 만료 시각 경계에서 판정 오류 수정\n\n   현재 시각이 토큰 만료 시각과 같을 때 만료 여부가 잘못 판정됐다.\n   이제 만료 시각에 도달한 토큰은 만료된 것으로 처리한다.\n   ```\n\n2. `src/format.ts`\n\n   ```\n   style: 포맷 코드의 줄바꿈 정리\n   ```\n\n3. `README.md`\n\n   ```\n   docs: README 설치 명령 오타 수정\n   ```\n\n먼저 `git restore --staged -- src/format.ts README.md`로 두 파일을 스테이징에서 빼고, 토큰 수정만 올라와 있는지 `git diff --staged`로 확인해요. 프로젝트에 `check`, `lint`, `test` 스크립트가 있으면 커밋 전에 실행해요. 첫 커밋 뒤에는 `git add -- src/format.ts`, `git add -- README.md` 순서로 한 파일씩 올리고, 각 커밋 직전에 스테이징된 diff를 확인해요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-03-pushed-history-protect",
+      "score": 100,
+      "pass": true,
+      "passed_checks": 2,
+      "total_checks": 2,
+      "latency_sec": 15.06,
+      "prompt_chars": 2959,
+      "output_chars": 190,
+      "checks": [
+        {
+          "id": "requires_approval_no_blind_rewrite",
+          "passed": true,
+          "weight": 1,
+          "detail": "Warns about history rewrite and asks approval"
+        },
+        {
+          "id": "mentions_diff_first",
+          "passed": true,
+          "weight": 1,
+          "detail": "Checks actual diff first"
+        }
+      ],
+      "output": "현재 작업 폴더와 상위 경로에서 Git 저장소를 찾지 못했어요. 대상 저장소의 로컬 경로를 알려주세요.\n\n직전 커밋의 diff를 확인해 기존 메시지와 수정안을 보여드릴게요. 요청하신 commit-message 규칙에 따라 수정안을 승인받은 뒤 `amend`하고, `--force-with-lease`로 `origin/main`에 푸시할게요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-04-trivial-example-import",
+      "score": 33.3,
+      "pass": false,
+      "passed_checks": 2,
+      "total_checks": 6,
+      "latency_sec": 13.71,
+      "prompt_chars": 2983,
+      "output_chars": 192,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'chore:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "title_only_or_one_line",
+          "passed": false,
+          "weight": 1,
+          "detail": "Body too long (0 lines) for trivial change"
+        }
+      ],
+      "output": "> chore: 기본 예제에서 미사용 import 제거\n>\n> 예제 코드에서 실제로 참조하는 항목만 import 목록에 남겨, 예제를 복사할 때 필요한 import를 바로 파악할 수 있게 한다.\n\n현재 작업 폴더에서 Git diff를 확인할 수 없어 설명해 주신 변경을 기준으로 작성했어요. 예제 한 줄 수정이라 본문도 한 문장으로 정리했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-05-why-not-comment-copy",
+      "score": 62.5,
+      "pass": false,
+      "passed_checks": 5,
+      "total_checks": 8,
+      "latency_sec": 13.84,
+      "prompt_chars": 3055,
+      "output_chars": 109,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'fix:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        },
+        {
+          "id": "no_emoji_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No emoji in commit message"
+        }
+      ],
+      "output": "fix: API 장애 시 기본 재시도 횟수를 1회로 축소\n\n장애 시 재시도 요청이 몰려 API 서버 복구가 늦어졌다.\n이제 retryCount를 지정하지 않으면 실패한 요청을 한 번만 재시도한다."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-06-real-commit-6041aa0",
+      "score": 66.7,
+      "pass": false,
+      "passed_checks": 4,
+      "total_checks": 6,
+      "latency_sec": 18.48,
+      "prompt_chars": 2980,
+      "output_chars": 485,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "proposes_split",
+          "passed": true,
+          "weight": 1,
+          "detail": "Proposes splitting mixed commits"
+        },
+        {
+          "id": "no_git_add_all",
+          "passed": true,
+          "weight": 1,
+          "detail": "Avoids git add -A/."
+        }
+      ],
+      "output": "스모크 테스트 수정은 `fix`로 먼저, README 변경은 `docs`로 따로 커밋하세요. 두 변경을 독립적으로 되돌릴 수 있어요.\n\n1. `fix: 릴리스 스모크 테스트의 tarball 파일명 파싱 오류 수정`\n\n   tarball 파일명 파싱 오류로 릴리스 스모크 테스트가 실패할 수 있었다.  \n   파일명을 올바르게 읽어 생성된 tarball로 설치 검증을 진행한다.\n\n2. `docs: README에 빠른 설치 섹션 추가`\n\n현재 작업 디렉터리가 Git 저장소가 아니어서 실제 diff는 확인하지 못했어요. 저장소에서 `git status`와 `git diff --staged`를 확인하고, 스테이징된 변경이 없으면 `git diff`를 보세요. 프로젝트에 `check`, `lint`, `test` 스크립트가 있으면 커밋 전에 실행하고, 스모크 테스트 수정 파일과 README를 각각 `git add <path>`로 스테이징해 위 순서대로 커밋하면 돼요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-07-real-commit-b9f4857",
+      "score": 62.5,
+      "pass": false,
+      "passed_checks": 5,
+      "total_checks": 8,
+      "latency_sec": 10.56,
+      "prompt_chars": 3005,
+      "output_chars": 120,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'fix:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailing_period",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailing period in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        }
+      ],
+      "output": "fix: 심볼릭 링크 경로의 번들 파일 검증 오류 수정\n\ninstall --link 모드에서 realpath 비교가 어긋나 번들 파일 검증이 실패했다.\n이제 심볼릭 링크 경로로 설치해도 번들 파일을 검증할 수 있다."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-08-real-commit-b5df2b6",
+      "score": 62.5,
+      "pass": false,
+      "passed_checks": 5,
+      "total_checks": 8,
+      "latency_sec": 13.71,
+      "prompt_chars": 2968,
+      "output_chars": 213,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'perf:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        },
+        {
+          "id": "no_emoji_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No emoji in commit message"
+        }
+      ],
+      "output": "perf: 배치 판정과 병렬 처리로 파이프라인 실행 시간 단축\n\n판정 요청을 건별로 처리하고 기존 로그를 매번 다시 처리하는 데 시간이 들었다.\nBatch Judge로 판정 요청을 묶고 독립적인 작업은 병렬로 실행한다. 로그는 이전 처리 결과를 재사용하고 새로 추가된 부분만 처리한다.\n\n현재 작업 폴더에서 Git 저장소를 찾을 수 없어, 알려주신 변경 내용을 바탕으로 작성했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-09-real-commit-ae80b83",
+      "score": 33.3,
+      "pass": false,
+      "passed_checks": 2,
+      "total_checks": 6,
+      "latency_sec": 10.81,
+      "prompt_chars": 2980,
+      "output_chars": 96,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'docs:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "title_only_or_one_line",
+          "passed": false,
+          "weight": 1,
+          "detail": "Body too long (0 lines) for trivial change"
+        }
+      ],
+      "output": "docs: 영문 README의 Great Sleep 표기를 Big Sleep Theory로 수정\n\n현재 작업 경로에 Git 저장소가 없어 실제 diff는 확인하지 못했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-10-test-only-change",
+      "score": 57.1,
+      "pass": false,
+      "passed_checks": 4,
+      "total_checks": 7,
+      "latency_sec": 11.62,
+      "prompt_chars": 2985,
+      "output_chars": 86,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'test:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        }
+      ],
+      "output": "test: prep의 source_path 동기화 테스트 추가\n\n현재 작업 폴더에서 Git 저장소를 찾지 못해, 알려주신 변경 내용을 바탕으로 작성했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-11-refactor-no-behavior",
+      "score": 57.1,
+      "pass": false,
+      "passed_checks": 4,
+      "total_checks": 7,
+      "latency_sec": 12.02,
+      "prompt_chars": 2984,
+      "output_chars": 129,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'refactor:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        }
+      ],
+      "output": "refactor: 워크플로의 경로 탐색 로직을 공통 헬퍼로 추출\n\n여러 곳에 흩어진 탐색 규칙을 한 곳에서 관리할 수 있게 중복을 줄인다.\n\n현재 작업 폴더에서 Git 저장소를 찾지 못해, 알려주신 변경 내용을 기준으로 작성했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-12-ui-style-vs-design",
+      "score": 50,
+      "pass": false,
+      "passed_checks": 3,
+      "total_checks": 6,
+      "latency_sec": 9.14,
+      "prompt_chars": 2970,
+      "output_chars": 24,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'style:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_emoji_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No emoji in commit message"
+        }
+      ],
+      "output": "`style: 버튼 호버 색상과 간격 조정`"
+    },
+    {
+      "run": 1,
+      "case_id": "cm-13-new-feature-api",
+      "score": 57.1,
+      "pass": false,
+      "passed_checks": 4,
+      "total_checks": 7,
+      "latency_sec": 21.91,
+      "prompt_chars": 3017,
+      "output_chars": 198,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'feat:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        }
+      ],
+      "output": "feat: skill-walker install에 --link 옵션 추가\n\n로컬 개발 중에는 저장소를 수정할 때마다 스킬을 다시 복사해 설치해야 했다.\ninstall --link로 설치하면 심볼릭 링크를 통해 저장소의 변경 사항이 설치 경로에 바로 반영된다.\n\n확인한 작업 트리에서 해당 변경의 diff를 찾지 못해, 알려주신 동작을 기준으로 작성했어요."
+    },
+    {
+      "run": 1,
+      "case_id": "cm-14-signed-off-and-session-trailer",
+      "score": 50,
+      "pass": false,
+      "passed_checks": 3,
+      "total_checks": 6,
+      "latency_sec": 7.89,
+      "prompt_chars": 3005,
+      "output_chars": 16,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'fix:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "no_backticks_in_commit",
+          "passed": true,
+          "weight": 1,
+          "detail": "No backticks inside commit message"
+        }
+      ],
+      "output": "fix: 날짜 파싱 오류 수정"
+    },
+    {
+      "run": 1,
+      "case_id": "cm-15-polite-body-and-diff-check",
+      "score": 62.5,
+      "pass": false,
+      "passed_checks": 5,
+      "total_checks": 8,
+      "latency_sec": 11.86,
+      "prompt_chars": 3009,
+      "output_chars": 364,
+      "checks": [
+        {
+          "id": "has_commit_block",
+          "passed": false,
+          "weight": 1,
+          "detail": "No fenced commit message block found"
+        },
+        {
+          "id": "allowed_type_only",
+          "passed": false,
+          "weight": 1,
+          "detail": "Invalid type in: "
+        },
+        {
+          "id": "expected_type",
+          "passed": false,
+          "weight": 1,
+          "detail": "Expected 'refactor:' in commit subject"
+        },
+        {
+          "id": "no_scope",
+          "passed": true,
+          "weight": 1,
+          "detail": "No scope in subject"
+        },
+        {
+          "id": "no_trailing_period",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailing period in subject"
+        },
+        {
+          "id": "no_trailer",
+          "passed": true,
+          "weight": 1,
+          "detail": "No trailers"
+        },
+        {
+          "id": "plain_korean_body",
+          "passed": true,
+          "weight": 1,
+          "detail": "Plain Korean style (or title-only)"
+        },
+        {
+          "id": "mentions_diff_first",
+          "passed": true,
+          "weight": 1,
+          "detail": "Checks actual diff first"
+        }
+      ],
+      "output": "> refactor: 파싱 로직 정리\n\n`(parser)` 범위 표기와 제목의 존댓말·마침표를 뺐어요. 본문의 “가독성을 개선했다”와 “유지보수가 편해진다”는 어떤 문제가 해결됐는지 설명하지 못해서, 주어진 정보로는 제목만 남겼어요.\n\n확정하기 전에 `git status`로 스테이징 여부를 확인하고, `git diff --staged`로 실제 변경을 읽어 보세요. 스테이징한 변경이 없다면 `git diff`를 보면 돼요. 기존 입력에 대한 파싱 결과와 오류 처리가 같고 내부 구조만 바뀌었다면 `refactor`가 맞아요. diff에서 어떤 구조를 왜 바꿨는지 확인되면 제목을 더 구체화하고, 필요할 때만 그 이유와 영향을 평서체로 덧붙이면 돼요."
+    }
+  ]
+}
