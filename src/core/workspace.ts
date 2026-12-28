@@ -211,6 +211,18 @@ export function parseYamlMapping(filePath: string): Record<string, any> {
   }
 }
 
+export function parseEvalCasesRaw(filePath: string): Array<Record<string, any>> {
+  if (!isFile(filePath)) return [];
+  try {
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = YAML.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && typeof item === "object" && !Array.isArray(item));
+  } catch {
+    return [];
+  }
+}
+
 export function parseEvalCasesYaml(filePath: string): Array<Record<string, string>> {
   if (!isFile(filePath)) return [];
   try {

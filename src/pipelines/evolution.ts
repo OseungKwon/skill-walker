@@ -5,10 +5,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadContract } from "../core/contracts.js";
+import {
+  checkPreservation,
+  extractInventory,
+  loadApprovedDrops,
+  loadInventory,
+  type Inventory,
+} from "../core/inventory.js";
 import { writeGeneratedBundle } from "../core/packages.js";
 import {
   isDir,
   isFile,
+  loadJsonState,
   parseEvalCasesYaml,
   parseYamlMapping,
   paths,
@@ -28,6 +36,70 @@ export function latestRadarPattern(): [string | null, string] {
   if (files.length === 0) return [null, ""];
   const latest = path.join(paths.radarPatternsDir, files[files.length - 1]);
   return [latest, fs.readFileSync(latest, "utf-8")];
+}
+
+export function findLatestDevReport(assetName: string): string | null {
+  if (!isDir(paths.reportsDir)) return null;
+  const prefix = `${assetName}-dev-`;
+  const suffix = "-result.json";
+  const matches = fs
+    .readdirSync(paths.reportsDir)
+    .filter((f) => f.startsWith(prefix) && f.endsWith(suffix))
+    .map((f) => path.join(paths.reportsDir, f))
+    .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return matches[0] ?? null;
+}
+
+export function loadDevFailureDiagnostics(assetName: string): string {
+  const repPath = findLatestDevReport(assetName);
+  if (!repPath || !isFile(repPath)) return "";
+  const rep = loadJsonState(repPath);
+  if (rep.split !== "dev") return "";
+  const details: Array<Record<string, any>> = Array.isArray(rep.details) ? rep.details : [];
+  const champRows = details.filter((d) => d.candidate === "champion");
+  if (champRows.length === 0) return "";
+
+  const weak = champRows.filter((d) => d.pass === false || Number(d.score ?? 100) < 85);
+  const summaries: Array<Record<string, any>> = Array.isArray(rep.summaries) ? rep.summaries : [];
+  const champSum = summaries.find((s) => s.id === "champion");
+  const lines: string[] = [];
+  if (champSum) {
+    lines.push(
+      `Current Champion dev baseline: avg=${Number(champSum.avg_score ?? 0).toFixed(1)}, passed=${champSum.passed ?? 0}/${champSum.total ?? champRows.length}.`,
+    );
+  }
+  if (weak.length === 0) {
+    lines.push("All dev cases currently pass (>= 85). Focus on sharpening clarity, edge-case robustness, and lossless size reduction.");
+  } else {
+    lines.push("Fix these failing or weak dev cases first (without breaking passing cases):");
+    for (const r of weak.slice(0, 8)) {
+      const reason = String(r.reason ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+      lines.push(`- [${r.case_id}] score=${r.score ?? 0} pass=${Boolean(r.pass)} — ${reason || "Needs improvement"}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+function formatInventoryRequirements(inventory: Inventory | null, approvedDrops: string[]): string {
+  if (!inventory || inventory.items.length === 0) return "";
+  const dropSet = new Set(approvedDrops);
+  const required = inventory.items.filter((i) => !dropSet.has(i.id));
+  const lines = [
+    `Preserve 100% of these ${required.length} capabilities (zero unjustified drops):`,
+    ...required.slice(0, 40).map((i) => `- [${i.id}] (${i.kind}) ${i.title} — source: ${i.source_file}`),
+  ];
+  if (required.length > 40) {
+    lines.push(`- ... (+${required.length - 40} more in inventory.json)`);
+  }
+  lines.push(
+    "",
+    "Lossless preservation rules (enforced by promotion gate):",
+    "1. Keep core triggers, high-frequency rules, and failure fixes in SKILL.md.",
+    "2. Move bulky reference details into references/<name>.md ONLY IF SKILL.md includes an explicit pointer naming the exact path and when to read it.",
+    "3. Move deterministic checks/scripts into scripts/<name> ONLY IF SKILL.md explains how/when to run it.",
+    "4. Do NOT drop existing references/ or scripts/ files unless explicitly listed in approved_drops.",
+  );
+  return lines.join("\n");
 }
 
 export async function cmdEvolve(args: {
@@ -81,18 +153,24 @@ export async function cmdEvolve(args: {
   const candDir = path.join(assetDir, "candidates");
   fs.mkdirSync(candDir, { recursive: true });
   const devSnippet = JSON.stringify(devCases.slice(0, 10), null, 2);
+  const inventory = loadInventory(assetDir) ?? extractInventory(championPath);
+  const approvedDrops = loadApprovedDrops(assetDir);
+  const inventoryBlock = formatInventoryRequirements(inventory, approvedDrops);
+  const devDiagnostics = loadDevFailureDiagnostics(args.name);
 
   const buildTrackPrompt = (track: string) => {
     const goal =
       track === "a"
-        ? "Track A (Incremental Diet): trim redundant prose, keep sharp trigger boundaries, preserve all required behaviors."
-        : "Track B (Code-First Redesign): move deterministic logic (validation, parsing, formatting) into scripts/ and keep SKILL.md minimal.";
+        ? "Track A (Quality Improvement + Lossless Diet): fix any dev benchmark failures/weak spots first, clarify ambiguous rules, move bulky reference material into references/ with explicit SKILL.md loading pointers, and trim redundant prose without dropping any capability."
+        : "Track B (Code-First Quality Redesign + Lossless Bundle): fix dev benchmark failures by turning deterministic validation/parsing/formatting rules into executable scripts/, keep reference material in references/ with explicit pointers, and keep SKILL.md sharp and minimal without dropping any capability.";
     return (
-      `You are evolving an AI agent skill under the Great Sleep principle (keep evals, shrink/sharpen prompts).\n` +
+      `You are improving an AI agent skill so it can safely replace the current Champion (higher quality, zero regressions, 100% capability preservation, and lower always-loaded bloat).\n` +
       `Goal: ${goal}\n` +
       `Respond with RAW JSON ONLY matching:\n` +
-      `{"schema_version": 1, "files": {"SKILL.md": "...", "scripts/helper.mjs": "... (optional)"}}\n\n` +
+      `{"schema_version": 1, "files": {"SKILL.md": "...", "references/guide.md": "... (optional)", "scripts/helper.mjs": "... (optional)"}}\n\n` +
       `## Current Champion\n${championText}\n\n` +
+      (devDiagnostics ? `## Dev Benchmark Failure Diagnostics (fix these first)\n${devDiagnostics}\n\n` : "") +
+      (inventoryBlock ? `## Required Capability Inventory (Lossless Replacement)\n${inventoryBlock}\n\n` : "") +
       `## Dev Examples (holdout is strictly excluded)\n${devSnippet}\n\n` +
       (contractCtx ? `## Behavior Contract\n${contractCtx}\n` : "")
     );
@@ -150,10 +228,20 @@ export async function cmdEvolve(args: {
       try {
         const written = writeGeneratedBundle(raw, targetDir);
         console.log(`  Wrote bundle: ${written}`);
+        const pres = checkPreservation(inventory, written, approvedDrops);
+        console.log(
+          `  Preservation (${candId}): ${pres.preserved}/${pres.total} preserved` +
+            (pres.ok ? " (OK)" : ` (BLOCKED: ${pres.dropped} missing — ${pres.unjustified_drops.slice(0, 4).map((i) => i.id).join(", ")})`),
+        );
       } catch {
         const mdOut = path.join(candDir, `${candId}.md`);
         fs.writeFileSync(mdOut, raw + "\n", "utf-8");
         console.log(`  Wrote candidate markdown: ${mdOut}`);
+        const pres = checkPreservation(inventory, mdOut, approvedDrops);
+        console.log(
+          `  Preservation (${candId}): ${pres.preserved}/${pres.total} preserved` +
+            (pres.ok ? " (OK)" : ` (BLOCKED: ${pres.dropped} missing — ${pres.unjustified_drops.slice(0, 4).map((i) => i.id).join(", ")})`),
+        );
       }
     }),
   );

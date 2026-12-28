@@ -4,6 +4,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import {
+  type CaseRegression,
+  type CoverageResult,
+  type PreservationResult,
+  evaluateReplacementVerdict,
+} from "./inventory.js";
 import { MANIFEST, bundleHashes } from "./packages.js";
 import { isDir, isFile, isRelativeTo } from "./workspace.js";
 
@@ -223,19 +229,51 @@ export function checkContract(assetDir: string, candidate: string, champion: str
   return result;
 }
 
+export interface ReplacementGateContext {
+  preservation?: PreservationResult | null;
+  coverage?: CoverageResult | null;
+  regressions?: CaseRegression[];
+}
+
 export function promotionGate(
   contractCheck: Record<string, any>,
   summary: Record<string, any> | null,
   champion: Record<string, any> | null,
   split: string,
+  replacement?: ReplacementGateContext,
 ): Record<string, any> {
+  const regressions = replacement?.regressions ?? [];
+  const preservation = replacement?.preservation ?? null;
+  const coverage = replacement?.coverage ?? null;
   const gate: Record<string, any> = {
     ...contractCheck,
     eligible: false,
     reasons: [...(contractCheck.reasons ?? [])],
+    preservation,
+    coverage,
+    regressions,
   };
   if (contractCheck.status !== "PASS") {
     gate.reasons.push(`Contract ${contractCheck.status}: all required behaviors need verified PASS evidence`);
+  }
+  if (preservation && !preservation.ok) {
+    const sample = preservation.unjustified_drops
+      .slice(0, 5)
+      .map((i) => (i.reason.startsWith("Missing SKILL.md pointer") ? `${i.id} (missing pointer)` : i.id))
+      .join(", ");
+    gate.reasons.push(
+      `Preservation failed: ${preservation.dropped} unjustified drop(s) (${sample}${preservation.dropped > 5 ? ", ..." : ""})`,
+    );
+  }
+  if (coverage && !coverage.ok) {
+    const sample = coverage.uncovered_ids.slice(0, 5).join(", ");
+    gate.reasons.push(
+      `Coverage incomplete: ${coverage.uncovered} uncovered capability(ies) (${sample}${coverage.uncovered > 5 ? ", ..." : ""})`,
+    );
+  }
+  if (regressions.length > 0) {
+    const sample = regressions.map((r) => r.case_id).slice(0, 5).join(", ");
+    gate.reasons.push(`Regression on case ${sample}`);
   }
   if (!summary || summary.budget_verified !== true) {
     gate.reasons.push("Measured token/tool/model-call budgets must be verified");
@@ -252,26 +290,42 @@ export function promotionGate(
   if (!summary || (summary.total ?? 0) <= 0 || summary.passed !== summary.total || (summary.errors ?? 0) > 0) {
     gate.reasons.push("Every Arena case must pass with no execution errors");
   }
+  let improvementOk = false;
   if (!champion || !summary) {
     gate.reasons.push("Missing Champion/candidate scorecard");
   } else {
-    const qualified =
-      summary.avg_score > champion.avg_score ||
-      (summary.avg_score >= champion.avg_score - 2 &&
-        champion.prompt_chars > 0 &&
-        summary.prompt_chars < champion.prompt_chars * 0.7);
-    if (!qualified) {
+    const qualityGain =
+      Number(summary.passed ?? 0) > Number(champion.passed ?? 0) ||
+      Number(summary.avg_score ?? 0) >= Number(champion.avg_score ?? 0) + 2 ||
+      Number(summary.avg_score ?? 0) > Number(champion.avg_score ?? 0);
+    const dietGain = replacement
+      ? Number(summary.passed ?? 0) >= Number(champion.passed ?? 0) &&
+        Number(champion.prompt_chars ?? 0) > 0 &&
+        Number(summary.prompt_chars ?? 0) <= Number(champion.prompt_chars ?? 0) * 0.7 &&
+        !(Number(champion.avg_latency ?? 0) > 0 && Number(summary.avg_latency ?? 0) > Number(champion.avg_latency ?? 0) * 1.05)
+      : Number(summary.avg_score ?? 0) >= Number(champion.avg_score ?? 0) - 2 &&
+        Number(champion.prompt_chars ?? 0) > 0 &&
+        Number(summary.prompt_chars ?? 0) < Number(champion.prompt_chars ?? 0) * 0.7;
+    improvementOk = qualityGain || dietGain;
+    if (!improvementOk) {
       gate.reasons.push("No qualifying quality/compression improvement");
     }
     if (champion.avg_latency > 0 && summary.avg_latency > champion.avg_latency * 1.35) {
       gate.reasons.push("Latency regression exceeds 35%");
     }
   }
+  gate.verdict = evaluateReplacementVerdict({
+    preservation,
+    coverage,
+    regressions,
+    improvementOk,
+    contractOk: contractCheck.status === "PASS",
+  });
   gate.eligible = gate.reasons.length === 0;
   const failedCases = Boolean(summary && (summary.passed !== summary.total || (summary.errors ?? 0) > 0));
   gate.status = gate.eligible
     ? "PASS"
-    : contractCheck.status === "FAIL" || failedCases
+    : contractCheck.status === "FAIL" || failedCases || (preservation && !preservation.ok) || regressions.length > 0
       ? "FAIL"
       : "UNVERIFIED";
   return gate;

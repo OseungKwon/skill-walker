@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ContractError, checkContract, loadContract, promotionGate } from "../core/contracts.js";
+import { checkCoverage, checkPreservation, extractInventory, loadApprovedDrops, loadInventory, saveInventory } from "../core/inventory.js";
 import {
   WALKER_CMD,
   expandHome,
@@ -14,6 +15,7 @@ import {
   isFile,
   iterAssets,
   loadJsonState,
+  parseEvalCasesRaw,
   parseYamlMapping,
   paths,
   printTable,
@@ -28,7 +30,7 @@ import { candidateEntries, cmdArena, promotionInputs } from "./arena.js";
 import { bundleHashes } from "../core/packages.js";
 import { findLatestHoldoutReport } from "./promotion.js";
 import { discoverDirsFromConfig, holdoutHealth, registerDiscoveredSkills, registeredAssetMetas } from "./assets.js";
-import { cmdEvolve, cmdRadar, latestRadarPattern } from "./evolution.js";
+import { cmdEvolve, cmdRadar, findLatestDevReport, latestRadarPattern } from "./evolution.js";
 import { evaluateFastGate, promotionDecision, resolveGateMode } from "./promotion.js";
 import { cmdVerify } from "./review.js";
 
@@ -94,6 +96,26 @@ export function prepAsset(assetDir: string): string[] {
       // ignore
     }
   }
+
+  const invSource = live && isFile(live) ? live : isFile(entry) ? entry : null;
+  if (invSource) {
+    const inv = extractInventory(invSource);
+    saveInventory(assetDir, inv);
+    const evalCases = [
+      ...parseEvalCasesRaw(path.join(assetDir, "evals", "dev.yaml")),
+      ...parseEvalCasesRaw(path.join(assetDir, "evals", "holdout.yaml")),
+    ];
+    if (inv.items.length > 0) {
+      const cov = checkCoverage(inv, evalCases);
+      notes.push(`inventory: ${inv.items.length} capability(ies) indexed (${cov.covered}/${cov.total} covered by evals)`);
+      if (cov.uncovered > 0) {
+        const sample = cov.uncovered_ids.slice(0, 6).join(", ");
+        notes.push(
+          `coverage gap: prioritize evals for ${sample}${cov.uncovered > 6 ? `, ... (+${cov.uncovered - 6})` : ""}`,
+        );
+      }
+    }
+  }
   return notes;
 }
 
@@ -104,6 +126,40 @@ export interface EvalCountOption {
   holdout: number;
   recommended: boolean;
   reason: string;
+  eta: string;
+}
+
+export function estimatePipelineEta(opts: {
+  devCases: number;
+  holdoutCases: number;
+  tracksCount?: number;
+  jobs?: number;
+  effort?: string;
+  hasDevBaseline?: boolean;
+}): { totalCalls: number; minMin: number; maxMin: number; label: string } {
+  const tracks = Math.max(1, opts.tracksCount ?? 2);
+  const jobs = Math.max(1, opts.jobs ?? 4);
+  const eff = (opts.effort ?? "low").trim().toLowerCase();
+  const perEvalSec = eff === "high" ? 42 : eff === "medium" ? 28 : 18;
+  const evolveSec = eff === "high" ? 50 : 32;
+  const judgeSec = 12;
+
+  const devCalls = opts.hasDevBaseline ? 0 : Math.max(0, opts.devCases);
+  const evolveCalls = tracks;
+  const holdoutGenCalls = Math.max(0, opts.holdoutCases) * (2 + tracks);
+  const holdoutJudgeCalls = Math.max(0, opts.holdoutCases);
+  const totalCalls = devCalls + evolveCalls + holdoutGenCalls + holdoutJudgeCalls;
+
+  const rawSec =
+    Math.ceil(devCalls / jobs) * perEvalSec +
+    evolveSec +
+    Math.ceil(holdoutGenCalls / jobs) * perEvalSec +
+    Math.ceil(holdoutJudgeCalls / jobs) * judgeSec;
+
+  const minMin = Math.max(0.5, Math.round((rawSec * 0.8) / 60 * 2) / 2);
+  const maxMin = Math.max(minMin + 0.5, Math.round((rawSec * 1.25) / 60 * 2) / 2);
+  const label = `약 ${minMin}~${maxMin}분 (총 ~${totalCalls}회 호출, 병렬 ${jobs}, 추론 ${eff || "low"})`;
+  return { totalCalls, minMin, maxMin, label };
 }
 
 export interface EvalCountRecommendation {
@@ -153,7 +209,7 @@ export function recommendEvalCounts(assetDir: string): EvalCountRecommendation {
     complexity = "moderate";
   }
 
-  const options: EvalCountOption[] =
+  const rawOptions: Array<Omit<EvalCountOption, "eta">> =
     complexity === "simple"
       ? [
           {
@@ -235,6 +291,11 @@ export function recommendEvalCounts(assetDir: string): EvalCountRecommendation {
             },
           ];
 
+  const options: EvalCountOption[] = rawOptions.map((o) => ({
+    ...o,
+    eta: estimatePipelineEta({ devCases: o.dev, holdoutCases: o.holdout }).label,
+  }));
+
   const recommended = options.find((o) => o.recommended) ?? options[1];
   return { complexity, lines, chars, sections, requirements, options, recommended };
 }
@@ -254,7 +315,7 @@ export function cmdPrep(args: { name: string }): number {
   );
   for (const opt of rec.options) {
     const tag = opt.recommended ? " (recommended)" : "";
-    console.log(`  - ${opt.label}${tag}: dev ${opt.dev} / holdout ${opt.holdout} — ${opt.reason}`);
+    console.log(`  - ${opt.label}${tag}: dev ${opt.dev} / holdout ${opt.holdout} · ${opt.eta} — ${opt.reason}`);
   }
   return 0;
 }
@@ -287,10 +348,25 @@ export async function cmdAuto(args: {
   const cliName = resolved.cli ?? resolveDefaultCli(cfg, args.cli ?? "");
   const model = (args.model || String(cfg.default_model ?? "")).trim();
   const effort = (args.effort || String(cfg.default_effort ?? "")).trim();
+  const evalEffort = effort || "low";
   const mode = resolveGateMode(meta, args.mode ?? "", "fast");
   const tracks = args.tracks || "a,b";
+  const trackList = tracks.split(",").map((t) => t.trim().toLowerCase()).filter((t) => t === "a" || t === "b");
+  const devCount = parseEvalCasesRaw(path.join(assetDir, "evals", "dev.yaml")).length;
+  const holdoutCount = parseEvalCasesRaw(path.join(assetDir, "evals", "holdout.yaml")).length;
+  const eta = estimatePipelineEta({
+    devCases: args.skipEvolve ? 0 : devCount,
+    holdoutCases: holdoutCount,
+    tracksCount: Math.max(1, trackList.length),
+    jobs: Number(cfg.concurrency ?? 4) || 4,
+    effort: evalEffort,
+    hasDevBaseline: Boolean(findLatestDevReport(args.name)),
+  });
 
-  console.log(`Auto pipeline: ${args.name} (mode=${mode}, tracks=${tracks}, backend=${resolved.mode}, cli=${cliName})`);
+  console.log(
+    `Auto pipeline: ${args.name} (mode=${mode}, tracks=${tracks}, backend=${resolved.mode}, cli=${cliName}, eval_effort=${evalEffort})`,
+  );
+  console.log(`Estimated time: ${eta.label}`);
   if (args.dryRun) {
     console.log("\n[dry-run] Pipeline plan verified; no model calls made.");
     return 0;
@@ -299,6 +375,19 @@ export async function cmdAuto(args: {
   for (const n of prepAsset(assetDir)) console.log(`  [prep] ${n}`);
 
   if (!args.skipEvolve) {
+    const devSuite = path.join(assetDir, "evals", "dev.yaml");
+    if (resolved.mode !== "host" && isFile(devSuite) && !findLatestDevReport(args.name)) {
+      console.log("  [baseline] Running Champion dev benchmark to capture failure diagnostics before evolve...");
+      await cmdArena({
+        name: args.name,
+        split: "dev",
+        candidates: "champion",
+        cli: args.cli,
+        backend: args.backend,
+        model,
+        effort: evalEffort,
+      });
+    }
     const rc = await cmdEvolve({
       name: args.name,
       tracks,
@@ -309,6 +398,29 @@ export async function cmdAuto(args: {
       archiveExisting: true,
     });
     if (rc !== 0) return rc;
+  }
+
+  // Early-skip challengers that already fail lossless preservation before spending holdout LLM calls
+  let arenaCandidatesArg: string | undefined;
+  const championForPrecheck = resolveChampionPath(assetDir, meta);
+  const invForPrecheck = loadInventory(assetDir) ?? (championForPrecheck ? extractInventory(championForPrecheck) : null);
+  if (invForPrecheck && invForPrecheck.items.length > 0) {
+    const approvedDrops = loadApprovedDrops(assetDir);
+    const allCands = candidateEntries(assetDir);
+    const survivingChallengers: string[] = [];
+    for (const [cid, cPath] of Object.entries(allCands)) {
+      const pres = checkPreservation(invForPrecheck, cPath, approvedDrops);
+      if (pres.ok) {
+        survivingChallengers.push(cid);
+      } else {
+        console.log(
+          `  [early-skip] ${cid}: ${pres.dropped} capability(ies) missing (${pres.unjustified_drops.slice(0, 3).map((i) => i.id).join(", ")}) — skipping holdout Arena`,
+        );
+      }
+    }
+    if (survivingChallengers.length < Object.keys(allCands).length) {
+      arenaCandidatesArg = ["champion", "bare", ...survivingChallengers].join(",");
+    }
   }
 
   const repTag = resolved.mode === "host" ? "host" : cliName;
@@ -344,10 +456,11 @@ export async function cmdAuto(args: {
     const arenaRc = await cmdArena({
       name: args.name,
       split: "holdout",
+      candidates: arenaCandidatesArg,
       cli: args.cli,
       backend: args.backend,
       model,
-      effort,
+      effort: evalEffort,
     });
     if (arenaRc !== 0) return arenaRc;
   }

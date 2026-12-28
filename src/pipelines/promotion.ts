@@ -3,7 +3,16 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { checkContract, gatesMarkdown, promotionGate } from "../core/contracts.js";
+import { checkContract, gatesMarkdown, promotionGate, type ReplacementGateContext } from "../core/contracts.js";
+import {
+  checkCoverage,
+  checkPreservation,
+  evaluateReplacementVerdict,
+  extractInventory,
+  findCaseRegressions,
+  loadApprovedDrops,
+  loadInventory,
+} from "../core/inventory.js";
 import { MANIFEST, bundleFiles, bundleHashes, installBundle } from "../core/packages.js";
 import {
   WALKER_CMD,
@@ -11,6 +20,7 @@ import {
   isDir,
   isFile,
   loadJsonState,
+  parseEvalCasesRaw,
   parseYamlMapping,
   paths,
   resolveChampionPath,
@@ -73,6 +83,94 @@ export function evaluateFastGate(
   return [true, reason, badges];
 }
 
+export function buildReplacementContext(
+  assetDir: string,
+  champion: string,
+  candidate: string,
+  candidateId: string,
+  report?: Record<string, any> | null,
+): ReplacementGateContext {
+  const inventory = loadInventory(assetDir) ?? (isFile(champion) ? extractInventory(champion) : null);
+  const approvedDrops = loadApprovedDrops(assetDir);
+  const preservation = inventory ? checkPreservation(inventory, candidate, approvedDrops) : null;
+  const evalCases = [
+    ...parseEvalCasesRaw(path.join(assetDir, "evals", "dev.yaml")),
+    ...parseEvalCasesRaw(path.join(assetDir, "evals", "holdout.yaml")),
+  ];
+  const coverage = inventory && evalCases.length > 0 ? checkCoverage(inventory, evalCases) : null;
+  const regressions = findCaseRegressions(report?.details, candidateId);
+  return { preservation, coverage, regressions };
+}
+
+export function formatReplacementSummary(
+  ctx: ReplacementGateContext,
+  champRow: Record<string, any> | null,
+  candRow: Record<string, any> | null,
+  contractStatus: string,
+): { verdict: "SAFE_TO_REPLACE" | "PARTIAL" | "BLOCKED"; lines: string[] } {
+  const lines: string[] = [];
+  if (ctx.preservation) {
+    const c = ctx.preservation.counts;
+    lines.push(
+      `  Preservation : ${ctx.preservation.preserved}/${ctx.preservation.total} capabilities preserved (${c.kept_in_skill} in SKILL.md, ${c.moved_to_reference} in references/, ${c.moved_to_script} in scripts/${c.approved_drop > 0 ? `, ${c.approved_drop} approved drop` : ""}, ${c.dropped_unjustified} dropped)`,
+    );
+    for (const drop of ctx.preservation.unjustified_drops.slice(0, 8)) {
+      lines.push(`    - [BLOCK] ${drop.id}: ${drop.reason}`);
+    }
+    if (ctx.preservation.unjustified_drops.length > 8) {
+      lines.push(`    - ... (${ctx.preservation.unjustified_drops.length - 8} more missing)`);
+    }
+  }
+  if (ctx.coverage) {
+    lines.push(`  Coverage     : ${ctx.coverage.covered}/${ctx.coverage.total} covered by evals`);
+    if (ctx.coverage.uncovered > 0) {
+      const sample = ctx.coverage.uncovered_ids.slice(0, 6).join(", ");
+      lines.push(
+        `    - [UNCOVERED] ${sample}${ctx.coverage.uncovered > 6 ? `, ... (+${ctx.coverage.uncovered - 6})` : ""}`,
+      );
+    }
+  }
+  const regs = ctx.regressions ?? [];
+  lines.push(`  Regressions  : ${regs.length} case regression(s)`);
+  for (const r of regs.slice(0, 5)) {
+    lines.push(`    - [REGRESSION] ${r.case_id}: Champion ${r.champion_score} -> Candidate ${r.candidate_score}`);
+  }
+
+  let improvementOk = false;
+  if (champRow && candRow) {
+    const cTotal = Number(champRow.total ?? 0);
+    const tTotal = Number(candRow.total ?? 0);
+    const cRate = cTotal > 0 ? ((Number(champRow.passed ?? 0) / cTotal) * 100).toFixed(1) : "0.0";
+    const tRate = tTotal > 0 ? ((Number(candRow.passed ?? 0) / tTotal) * 100).toFixed(1) : "0.0";
+    const cChars = Number(champRow.prompt_chars ?? 0);
+    const tChars = Number(candRow.prompt_chars ?? 0);
+    const pct = cChars > 0 ? Math.round(((tChars - cChars) / cChars) * 100) : 0;
+    lines.push(
+      `  Improvement  : Pass rate ${cRate}% -> ${tRate}% · Always-loaded SKILL.md ${(cChars / 1024).toFixed(1)}KB -> ${(tChars / 1024).toFixed(1)}KB (${pct >= 0 ? "+" : ""}${pct}%)`,
+    );
+    const qualityGain =
+      Number(candRow.passed ?? 0) > Number(champRow.passed ?? 0) ||
+      Number(candRow.avg_score ?? 0) >= Number(champRow.avg_score ?? 0) + 2 ||
+      Number(candRow.avg_score ?? 0) > Number(champRow.avg_score ?? 0);
+    const dietGain =
+      Number(candRow.passed ?? 0) >= Number(champRow.passed ?? 0) &&
+      cChars > 0 &&
+      tChars <= cChars * 0.7 &&
+      !(Number(champRow.avg_latency ?? 0) > 0 && Number(candRow.avg_latency ?? 0) > Number(champRow.avg_latency ?? 0) * 1.05);
+    improvementOk = qualityGain || dietGain;
+  }
+
+  const verdict = evaluateReplacementVerdict({
+    preservation: ctx.preservation,
+    coverage: ctx.coverage,
+    regressions: regs,
+    improvementOk,
+    contractOk: contractStatus === "PASS",
+  });
+  lines.push(`  Verdict      : ${verdict}`);
+  return { verdict, lines };
+}
+
 export function promotionDecision(
   report: Record<string, any>,
   assetDir: string,
@@ -107,17 +205,34 @@ export function promotionDecision(
   const summaries: Array<Record<string, any>> = report.summaries ?? [];
   const champRow = summaries.find((r) => r.id === "champion") ?? null;
   const candRow = summaries.find((r) => r.id === candidateId) ?? null;
+  const replacement = buildReplacementContext(assetDir, champion, candidate, candidateId, report);
+
+  if (replacement.preservation && !replacement.preservation.ok) {
+    const sample = replacement.preservation.unjustified_drops
+      .slice(0, 5)
+      .map((i) => i.id)
+      .join(", ");
+    return [
+      false,
+      `BLOCKED (dropped_unjustified): ${replacement.preservation.dropped} capability(ies) missing (${sample}${replacement.preservation.dropped > 5 ? ", ..." : ""})`,
+      ["dropped_unjustified"],
+    ];
+  }
+  if ((replacement.regressions ?? []).length > 0) {
+    const sample = (replacement.regressions ?? []).map((r) => r.case_id).slice(0, 5).join(", ");
+    return [false, `BLOCKED (regression): failed previously passing case(s) (${sample})`, ["regression"]];
+  }
 
   if (mode === "fast") {
     return evaluateFastGate(champRow, candRow, check.status);
   }
-  const fresh = promotionGate(check, candRow, champRow, "holdout");
+  const fresh = promotionGate(check, candRow, champRow, "holdout", replacement);
   const recorded = (report.promotion_gates ?? {})[candidateId] ?? {};
   if (!fresh.eligible) return [false, (fresh.reasons ?? []).join("; "), []];
   if (!fresh.snapshot || JSON.stringify(recorded.snapshot) !== JSON.stringify(fresh.snapshot)) {
     return [false, "Arena input binding missing or stale; rerun Arena", []];
   }
-  return [true, "PASS (current verified evidence + matching gated holdout Arena)", []];
+  return [true, "SAFE_TO_REPLACE (current verified evidence + lossless preservation + matching holdout Arena)", []];
 }
 
 function simpleUnifiedDiff(before: string, after: string, fromName: string, toName: string): string[] {
@@ -210,6 +325,15 @@ export function cmdPromote(args: {
   }
 
   console.log(`  Gate     : ${gateReason}`);
+  const replacementCtx = buildReplacementContext(assetDir, championPath, candPath, candId, latestReport ? rep : null);
+  const repSummaries: Array<Record<string, any>> = latestReport ? (rep.summaries ?? []) : [];
+  const repSummary = formatReplacementSummary(
+    replacementCtx,
+    repSummaries.find((r) => r.id === "champion") ?? null,
+    repSummaries.find((r) => r.id === candId) ?? null,
+    contractCheck.status,
+  );
+  for (const ln of repSummary.lines) console.log(ln);
   console.log(gatesMarkdown({ [candId]: { ...contractCheck, eligible: applyAllowed } }));
 
   const beforeFiles = bundleFiles(championPath);
