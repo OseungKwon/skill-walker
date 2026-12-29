@@ -12,7 +12,7 @@ import {
   loadInventory,
   type Inventory,
 } from "../core/inventory.js";
-import { writeGeneratedBundle } from "../core/packages.js";
+import { saveCandidateRationale, writeGeneratedBundle } from "../core/packages.js";
 import {
   isDir,
   isFile,
@@ -180,7 +180,7 @@ export async function cmdEvolve(args: {
       `You are improving an AI agent skill so it can safely replace the current Champion (higher quality, zero regressions, 100% capability preservation, and lower always-loaded bloat).\n` +
       `Goal: ${goal}\n` +
       `Respond with RAW JSON ONLY matching:\n` +
-      `{"schema_version": 1, "files": {"SKILL.md": "...", "references/guide.md": "... (optional)", "scripts/helper.mjs": "... (optional)"}}\n\n` +
+      `{"schema_version": 1, "files": {"SKILL.md": "...", "references/guide.md": "... (optional)", "scripts/helper.mjs": "... (optional)"}, "change_plan": [{"source": "dev_failure|radar|placement_rubric|diet", "ref": "optional id", "change": "자연스러운 한국어 해요체 한 줄 요약", "expected_effect": "기대 효과 한 줄(해요체)"}]}\n\n` +
       `## Placement Rubric\n${placementRubric}\n\n` +
       (radarBlock ? `## Latest AI Pattern Card (Radar — apply only where relevant without dropping required capabilities)\n${radarBlock}\n\n` : "") +
       `## Current Champion\n${championText}\n\n` +
@@ -243,6 +243,8 @@ export async function cmdEvolve(args: {
       try {
         const written = writeGeneratedBundle(raw, targetDir);
         console.log(`  Wrote bundle: ${written}`);
+        const ratPath = saveCandidateRationale(raw, candDir, candId);
+        if (ratPath) console.log(`  Saved rationale: ${ratPath}`);
         const pres = checkPreservation(inventory, written, approvedDrops);
         console.log(
           `  Preservation (${candId}): ${pres.preserved}/${pres.total} preserved` +

@@ -2,6 +2,7 @@
  * Capability inventory extraction, lossless preservation checks,
  * eval coverage calculation, and case-level regression detection.
  */
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -759,15 +760,76 @@ export function loadApprovedDrops(assetDir: string): string[] {
   }
 }
 
+export interface ScriptCheckFailure {
+  file: string;
+  reason: string;
+}
+
+export interface ScriptCheckResult {
+  ok: boolean;
+  total: number;
+  passed: number;
+  failures: ScriptCheckFailure[];
+}
+
+export function verifyBundledScripts(candidateEntry: string): ScriptCheckResult {
+  const dir = path.dirname(candidateEntry);
+  const scriptPaths: string[] = [];
+  if (isFile(path.join(dir, MANIFEST))) {
+    const bundle = bundleFiles(candidateEntry);
+    for (const name of Object.keys(bundle)) {
+      if (name.startsWith("scripts/") && /\.(mjs|cjs|js)$/i.test(name)) {
+        scriptPaths.push(name);
+      }
+    }
+  } else if (path.basename(candidateEntry) === "SKILL.md") {
+    for (const rel of walkSubdirFiles(dir, "scripts")) {
+      if (/\.(mjs|cjs|js)$/i.test(rel)) scriptPaths.push(rel);
+    }
+  }
+
+  const failures: ScriptCheckFailure[] = [];
+  for (const rel of scriptPaths) {
+    const full = path.join(dir, rel);
+    if (!isFile(full)) {
+      failures.push({ file: rel, reason: "스크립트 파일을 찾을 수 없어요." });
+      continue;
+    }
+    const syntax = spawnSync(process.execPath, ["--check", full], { encoding: "utf-8", timeout: 5000 });
+    if (syntax.status !== 0) {
+      const msg = (syntax.stderr || syntax.stdout || "문법 오류").trim().split(/\r?\n/)[0].slice(0, 140);
+      failures.push({ file: rel, reason: `문법 오류: ${msg}` });
+      continue;
+    }
+    const smoke = spawnSync(process.execPath, [full, "--help"], { encoding: "utf-8", timeout: 5000 });
+    const combinedErr = `${smoke.stderr || ""}\n${smoke.stdout || ""}`;
+    if (smoke.error) {
+      failures.push({ file: rel, reason: `실행 실패: ${smoke.error.message}` });
+    } else if (/SyntaxError|ReferenceError|ERR_MODULE_NOT_FOUND|Cannot find module|TypeError:/i.test(combinedErr)) {
+      const line = combinedErr.trim().split(/\r?\n/).find((l) => /Error/i.test(l)) ?? "런타임 오류";
+      failures.push({ file: rel, reason: `실행 오류: ${line.slice(0, 140)}` });
+    }
+  }
+
+  return {
+    ok: failures.length === 0,
+    total: scriptPaths.length,
+    passed: scriptPaths.length - failures.length,
+    failures,
+  };
+}
+
 export function evaluateReplacementVerdict(opts: {
   preservation?: PreservationResult | null;
   coverage?: CoverageResult | null;
   regressions: CaseRegression[];
+  scripts?: ScriptCheckResult | null;
   improvementOk: boolean;
   contractOk: boolean;
 }): "SAFE_TO_REPLACE" | "PARTIAL" | "BLOCKED" {
   const preservationFailed = opts.preservation ? !opts.preservation.ok : false;
-  if (preservationFailed || opts.regressions.length > 0) return "BLOCKED";
+  const scriptFailed = opts.scripts ? !opts.scripts.ok : false;
+  if (preservationFailed || scriptFailed || opts.regressions.length > 0) return "BLOCKED";
   const coverageFailed = opts.coverage ? !opts.coverage.ok : false;
   if (coverageFailed || !opts.improvementOk || !opts.contractOk) return "PARTIAL";
   return "SAFE_TO_REPLACE";

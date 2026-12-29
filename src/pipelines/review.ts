@@ -15,7 +15,7 @@ import {
   promotionGate,
   stageEvidenceFiles,
 } from "../core/contracts.js";
-import { bundleHashes, writeGeneratedBundle } from "../core/packages.js";
+import { bundleHashes, saveCandidateRationale, writeGeneratedBundle } from "../core/packages.js";
 import { TraceError, extractCaseHeuristic, loadTraceText, parseTraceExtractorJson } from "../core/traces.js";
 import {
   dashboardReport,
@@ -484,6 +484,8 @@ export function cmdJob(args: {
         try {
           const written = writeGeneratedBundle(raw, targetDir);
           console.log(`  Wrote bundle: ${written}`);
+          const ratPath = saveCandidateRationale(raw, candDir, item.candidate);
+          if (ratPath) console.log(`  Saved rationale: ${ratPath}`);
         } catch {
           const mdOut = path.join(candDir, `${item.candidate}.md`);
           fs.writeFileSync(mdOut, raw + "\n", "utf-8");

@@ -118,6 +118,59 @@ export function writeGeneratedBundle(raw: string, destination: string): string {
   return path.join(destination, "SKILL.md");
 }
 
+export interface RationaleEntry {
+  source: "dev_failure" | "radar" | "placement_rubric" | "diet";
+  ref?: string;
+  change: string;
+  expected_effect: string;
+}
+
+const VALID_RATIONALE_SOURCES = new Set(["dev_failure", "radar", "placement_rubric", "diet"]);
+
+export function saveCandidateRationale(raw: string, candidatesDir: string, candId: string): string | null {
+  try {
+    const data = JSON.parse(raw);
+    const plan = data && typeof data === "object" ? data.change_plan : null;
+    if (!Array.isArray(plan) || plan.length === 0) return null;
+    const entries: RationaleEntry[] = [];
+    for (const row of plan) {
+      if (!row || typeof row !== "object") continue;
+      const source = String(row.source ?? "").trim();
+      const change = String(row.change ?? "").trim();
+      const expected = String(row.expected_effect ?? "").trim();
+      if (!VALID_RATIONALE_SOURCES.has(source) || !change) continue;
+      entries.push({
+        source: source as RationaleEntry["source"],
+        ref: typeof row.ref === "string" && row.ref.trim() ? row.ref.trim() : undefined,
+        change,
+        expected_effect: expected,
+      });
+    }
+    if (entries.length === 0) return null;
+    fs.mkdirSync(candidatesDir, { recursive: true });
+    const outPath = path.join(candidatesDir, `${candId}.rationale.json`);
+    fs.writeFileSync(
+      outPath,
+      JSON.stringify({ schema_version: 1, candidate: candId, saved_at: new Date().toISOString(), change_plan: entries }, null, 2) + "\n",
+      "utf-8",
+    );
+    return outPath;
+  } catch {
+    return null;
+  }
+}
+
+export function loadCandidateRationale(candidatesDir: string, candId: string): RationaleEntry[] {
+  const file = path.join(candidatesDir, `${candId}.rationale.json`);
+  if (!isFile(file)) return [];
+  try {
+    const data = JSON.parse(fs.readFileSync(file, "utf-8"));
+    return Array.isArray(data?.change_plan) ? (data.change_plan as RationaleEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function installBundle(entry: string, target: string, backup: string): void {
   if (path.basename(target) !== "SKILL.md") {
     throw new Error("Package promotion requires a SKILL.md Champion entry");

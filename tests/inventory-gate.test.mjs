@@ -259,9 +259,23 @@ test("prep generates inventory.json with coverage gaps and promote previews BLOC
 
     const promo = runWalker(["--home", tmpHome, "promote", "gate-demo", "challenger_a"]);
     assert.equal(promo.status, 0, promo.stderr);
-    assert.match(promo.stdout, /Preservation :/);
-    assert.match(promo.stdout, /\[BLOCK\] sec-store-publishing/);
-    assert.match(promo.stdout, /Verdict\s+: BLOCKED/);
+    assert.match(promo.stdout, /안전 점검/);
+    assert.match(promo.stdout, /\[기능 누락\] Store Publishing/);
+    assert.match(promo.stdout, /판정\s+: 교체 보류/);
+
+    // Broken bundled script must be caught and blocked immediately (0 LLM calls)
+    const badPkgDir = path.join(candDir, "challenger_b");
+    fs.mkdirSync(path.join(badPkgDir, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(badPkgDir, "SKILL.md"),
+      "# gate-demo\n## Side Panel Setup\nConfigure `chrome.sidePanel` with `openPanelOnActionIconClick`.\n## Store Publishing\nPrepare privacy policy and respond to Chrome Web Store review rejections.\nRun `scripts/bad.mjs`.\n",
+      "utf-8",
+    );
+    fs.writeFileSync(path.join(badPkgDir, "scripts", "bad.mjs"), "const broken = (;\n", "utf-8");
+    const promoBadScript = runWalker(["--home", tmpHome, "promote", "gate-demo", "challenger_b"]);
+    assert.equal(promoBadScript.status, 0, promoBadScript.stderr);
+    assert.match(promoBadScript.stdout, /\[스크립트 오류\] scripts\/bad\.mjs/);
+    assert.match(promoBadScript.stdout, /판정\s+: 교체 보류/);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
@@ -352,8 +366,34 @@ test("evolve injects dev benchmark failure diagnostics and lossless inventory ru
       assert.match(item.prompt, /sec-side-panel-api/);
       assert.match(item.prompt, /sec-store-publishing/);
       assert.match(item.prompt, /references\/<name>\.md/);
+      assert.match(item.prompt, /change_plan/);
       assert.doesNotMatch(item.prompt, /TOP_SECRET_HOLDOUT_TOKEN/);
     }
+
+    // Submit a bundle with change_plan, finalize, and verify rationale appears in promote preview
+    const bundlePayload = JSON.stringify({
+      schema_version: 1,
+      files: {
+        "SKILL.md": "# improve-demo\n\n## Side Panel API\nUse `chrome.sidePanel` with `openPanelOnActionClick`.\n\n## Store Publishing\nWrite privacy policy for Chrome Web Store.\n",
+      },
+      change_plan: [
+        { source: "dev_failure", ref: "dev-002", change: "Fixed property spelling to openPanelOnActionClick", expected_effect: "Passes side panel check" },
+        { source: "radar", ref: "P-05", change: "Kept lean core rules in SKILL.md", expected_effect: "Lower context usage" },
+      ],
+    });
+    for (const item of job.items) {
+      const sub = runWalker(["--home", tmpHome, "job", "submit", m[1], "--item", item.item_id, "--output", bundlePayload]);
+      assert.equal(sub.status, 0, sub.stderr);
+    }
+    const fin = runWalker(["--home", tmpHome, "job", "finalize", m[1]]);
+    assert.equal(fin.status, 0, fin.stderr);
+    assert.ok(fs.existsSync(path.join(assetDir, "candidates", "challenger_a.rationale.json")));
+
+    const promo = runWalker(["--home", tmpHome, "promote", "improve-demo", "challenger_a"]);
+    assert.equal(promo.status, 0, promo.stderr);
+    assert.match(promo.stdout, /변경 근거:/);
+    assert.match(promo.stdout, /\[실패 보완\]/);
+    assert.match(promo.stdout, /\[최신 기법\]/);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

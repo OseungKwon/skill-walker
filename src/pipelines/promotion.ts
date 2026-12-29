@@ -12,8 +12,10 @@ import {
   findCaseRegressions,
   loadApprovedDrops,
   loadInventory,
+  verifyBundledScripts,
+  type ScriptCheckResult,
 } from "../core/inventory.js";
-import { MANIFEST, bundleFiles, bundleHashes, installBundle } from "../core/packages.js";
+import { MANIFEST, bundleFiles, bundleHashes, installBundle, loadCandidateRationale } from "../core/packages.js";
 import {
   WALKER_CMD,
   historyId,
@@ -83,13 +85,17 @@ export function evaluateFastGate(
   return [true, reason, badges];
 }
 
+export interface ExtendedReplacementContext extends ReplacementGateContext {
+  scripts?: ScriptCheckResult | null;
+}
+
 export function buildReplacementContext(
   assetDir: string,
   champion: string,
   candidate: string,
   candidateId: string,
   report?: Record<string, any> | null,
-): ReplacementGateContext {
+): ExtendedReplacementContext {
   const inventory = loadInventory(assetDir) ?? (isFile(champion) ? extractInventory(champion) : null);
   const approvedDrops = loadApprovedDrops(assetDir);
   const preservation = inventory ? checkPreservation(inventory, candidate, approvedDrops) : null;
@@ -99,44 +105,62 @@ export function buildReplacementContext(
   ];
   const coverage = inventory && evalCases.length > 0 ? checkCoverage(inventory, evalCases) : null;
   const regressions = findCaseRegressions(report?.details, candidateId);
-  return { preservation, coverage, regressions };
+  const scripts = verifyBundledScripts(candidate);
+  return { preservation, coverage, regressions, scripts };
 }
 
 export function formatReplacementSummary(
-  ctx: ReplacementGateContext,
+  ctx: ExtendedReplacementContext,
   champRow: Record<string, any> | null,
   candRow: Record<string, any> | null,
   contractStatus: string,
 ): { verdict: "SAFE_TO_REPLACE" | "PARTIAL" | "BLOCKED"; lines: string[] } {
   const lines: string[] = [];
-  if (ctx.preservation) {
-    const c = ctx.preservation.counts;
-    lines.push(
-      `  Preservation : ${ctx.preservation.preserved}/${ctx.preservation.total} capabilities preserved (${c.kept_in_skill} in SKILL.md, ${c.moved_to_reference} in references/, ${c.moved_to_script} in scripts/${c.approved_drop > 0 ? `, ${c.approved_drop} approved drop` : ""}, ${c.dropped_unjustified} dropped)`,
-    );
-    for (const drop of ctx.preservation.unjustified_drops.slice(0, 8)) {
-      lines.push(`    - [BLOCK] ${drop.id}: ${drop.reason}`);
-    }
-    if (ctx.preservation.unjustified_drops.length > 8) {
-      lines.push(`    - ... (${ctx.preservation.unjustified_drops.length - 8} more missing)`);
-    }
-  }
-  if (ctx.coverage) {
-    lines.push(`  Coverage     : ${ctx.coverage.covered}/${ctx.coverage.total} covered by evals`);
-    if (ctx.coverage.uncovered > 0) {
-      const sample = ctx.coverage.uncovered_ids.slice(0, 6).join(", ");
-      lines.push(
-        `    - [UNCOVERED] ${sample}${ctx.coverage.uncovered > 6 ? `, ... (+${ctx.coverage.uncovered - 6})` : ""}`,
-      );
-    }
-  }
   const regs = ctx.regressions ?? [];
-  lines.push(`  Regressions  : ${regs.length} case regression(s)`);
-  for (const r of regs.slice(0, 5)) {
-    lines.push(`    - [REGRESSION] ${r.case_id}: Champion ${r.champion_score} -> Candidate ${r.candidate_score}`);
+  const safetyParts: string[] = [];
+  const issueLines: string[] = [];
+
+  if (ctx.preservation) {
+    if (ctx.preservation.ok) {
+      safetyParts.push(`기존 기능 빠짐 없음 (${ctx.preservation.preserved}/${ctx.preservation.total})`);
+    } else {
+      safetyParts.push(`빠진 기능 ${ctx.preservation.dropped}개`);
+      for (const drop of ctx.preservation.unjustified_drops.slice(0, 6)) {
+        issueLines.push(`    - [기능 누락] ${drop.title || drop.id}: ${drop.reason}`);
+      }
+      if (ctx.preservation.unjustified_drops.length > 6) {
+        issueLines.push(`    - ... 외 ${ctx.preservation.unjustified_drops.length - 6}개 더 있어요.`);
+      }
+    }
+  }
+  if (ctx.coverage && !ctx.coverage.ok) {
+    safetyParts.push(`미검증 기능 ${ctx.coverage.uncovered}개`);
+    const sample = ctx.coverage.uncovered_ids.slice(0, 5).join(", ");
+    issueLines.push(
+      `    - [미검증 기능] ${sample}${ctx.coverage.uncovered > 5 ? ` 외 ${ctx.coverage.uncovered - 5}개` : ""}`,
+    );
+  }
+  if (regs.length === 0) {
+    safetyParts.push("기존 통과 사례 모두 유지");
+  } else {
+    safetyParts.push(`기존 통과 사례 ${regs.length}건 하락`);
+    for (const r of regs.slice(0, 5)) {
+      issueLines.push(`    - [사례 하락] ${r.case_id}: 현재 스킬 ${r.champion_score}점 -> 수정안 ${r.candidate_score}점`);
+    }
+  }
+  if (ctx.scripts && ctx.scripts.total > 0) {
+    if (ctx.scripts.ok) {
+      safetyParts.push(`스크립트 실행 정상 (${ctx.scripts.passed}/${ctx.scripts.total})`);
+    } else {
+      safetyParts.push(`스크립트 오류 ${ctx.scripts.failures.length}건`);
+      for (const f of ctx.scripts.failures) {
+        issueLines.push(`    - [스크립트 오류] ${f.file}: ${f.reason}`);
+      }
+    }
   }
 
   let improvementOk = false;
+  let improvementLine = "";
   if (champRow && candRow) {
     const cTotal = Number(champRow.total ?? 0);
     const tTotal = Number(candRow.total ?? 0);
@@ -145,9 +169,7 @@ export function formatReplacementSummary(
     const cChars = Number(champRow.prompt_chars ?? 0);
     const tChars = Number(candRow.prompt_chars ?? 0);
     const pct = cChars > 0 ? Math.round(((tChars - cChars) / cChars) * 100) : 0;
-    lines.push(
-      `  Improvement  : Pass rate ${cRate}% -> ${tRate}% · Always-loaded SKILL.md ${(cChars / 1024).toFixed(1)}KB -> ${(tChars / 1024).toFixed(1)}KB (${pct >= 0 ? "+" : ""}${pct}%)`,
-    );
+    improvementLine = `  개선 효과  : 통과율 ${cRate}% -> ${tRate}% · 상시 읽는 분량 ${(cChars / 1024).toFixed(1)}KB -> ${(tChars / 1024).toFixed(1)}KB (${pct >= 0 ? "+" : ""}${pct}%)`;
     const qualityGain =
       Number(candRow.passed ?? 0) > Number(champRow.passed ?? 0) ||
       Number(candRow.avg_score ?? 0) >= Number(champRow.avg_score ?? 0) + 2 ||
@@ -164,10 +186,22 @@ export function formatReplacementSummary(
     preservation: ctx.preservation,
     coverage: ctx.coverage,
     regressions: regs,
+    scripts: ctx.scripts,
     improvementOk,
     contractOk: contractStatus === "PASS",
   });
-  lines.push(`  Verdict      : ${verdict}`);
+  const verdictLabel =
+    verdict === "SAFE_TO_REPLACE"
+      ? "교체 가능"
+      : verdict === "PARTIAL"
+        ? "확인 후 교체 가능 (계약 승인 또는 예산 확인 필요)"
+        : "교체 보류";
+
+  lines.push(`  판정       : ${verdictLabel}`);
+  if (safetyParts.length > 0) lines.push(`  안전 점검  : ${safetyParts.join(" · ")}`);
+  for (const il of issueLines) lines.push(il);
+  if (improvementLine) lines.push(improvementLine);
+  lines.push("  검증 범위  : 기능 보존·스크립트 실행·평가 사례 검증 기준 (교체 시 원본 자동 백업)");
   return { verdict, lines };
 }
 
@@ -217,6 +251,10 @@ export function promotionDecision(
       `BLOCKED (dropped_unjustified): ${replacement.preservation.dropped} capability(ies) missing (${sample}${replacement.preservation.dropped > 5 ? ", ..." : ""})`,
       ["dropped_unjustified"],
     ];
+  }
+  if (replacement.scripts && !replacement.scripts.ok) {
+    const sample = replacement.scripts.failures.map((f) => f.file).slice(0, 3).join(", ");
+    return [false, `BLOCKED (script_error): ${replacement.scripts.failures.length} bundled script(s) failed check (${sample})`, ["script_error"]];
   }
   if ((replacement.regressions ?? []).length > 0) {
     const sample = (replacement.regressions ?? []).map((r) => r.case_id).slice(0, 5).join(", ");
@@ -334,6 +372,44 @@ export function cmdPromote(args: {
     contractCheck.status,
   );
   for (const ln of repSummary.lines) console.log(ln);
+
+  const rationale = loadCandidateRationale(path.join(assetDir, "candidates"), candId);
+  if (rationale.length > 0) {
+    const labelMap: Record<string, string> = {
+      dev_failure: "실패 보완",
+      radar: "최신 기법",
+      placement_rubric: "배치 기준",
+      diet: "단순 정리",
+    };
+    console.log("\n  변경 근거:");
+    for (const r of rationale) {
+      const tag = labelMap[r.source] ?? r.source;
+      const effStr = r.expected_effect ? ` → ${r.expected_effect}` : "";
+      console.log(`    - [${tag}] ${r.change}${effStr}`);
+    }
+  }
+  if (latestReport && Array.isArray(rep.details) && rep.details.length > 0) {
+    const champByCase = new Map<string, number>();
+    const candByCase = new Map<string, number>();
+    for (const d of rep.details) {
+      const cid = String(d.case_id ?? "");
+      if (!cid) continue;
+      if (d.candidate === "champion") champByCase.set(cid, Number(d.score ?? 0));
+      else if (d.candidate === candId) candByCase.set(cid, Number(d.score ?? 0));
+    }
+    const deltaLines: string[] = [];
+    for (const [cid, cScore] of champByCase.entries()) {
+      const tScore = candByCase.get(cid);
+      if (tScore === undefined || tScore === cScore) continue;
+      const diff = tScore - cScore;
+      deltaLines.push(`    - ${cid}: ${cScore} -> ${tScore} (${diff >= 0 ? "+" : ""}${diff})`);
+    }
+    if (deltaLines.length > 0) {
+      console.log("\n  Holdout score deltas (케이스별 변화):");
+      for (const dl of deltaLines) console.log(dl);
+    }
+  }
+
   console.log(gatesMarkdown({ [candId]: { ...contractCheck, eligible: applyAllowed } }));
 
   const beforeFiles = bundleFiles(championPath);
