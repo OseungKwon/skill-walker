@@ -157,17 +157,32 @@ export async function cmdEvolve(args: {
   const approvedDrops = loadApprovedDrops(assetDir);
   const inventoryBlock = formatInventoryRequirements(inventory, approvedDrops);
   const devDiagnostics = loadDevFailureDiagnostics(args.name);
+  const [radarPath, radarText] = latestRadarPattern();
+  const radarBlock =
+    radarPath && radarText.trim()
+      ? `Source: ${path.basename(radarPath)}\n${radarText.trim().slice(0, 2200)}`
+      : "";
+
+  const placementRubric = [
+    "Explicit placement rubric (follow strictly so single-turn quality does not drop):",
+    "- KEEP in SKILL.md: 1-2 line commands, exact API/property spellings, hard bans, failure traps, and decision rules that affect answers on every turn (e.g. exact config keys like `build.target: 'esnext'`, short extraction commands like `node -e ...`, security warnings).",
+    "- MOVE to references/<name>.md (Track A focus): long copy-paste templates, full comparison tables, extended background guides, and rare edge-case walkthroughs — always with an explicit path + 'when to read' pointer in SKILL.md.",
+    "- MOVE to scripts/<name> (Track B focus): deterministic parsing, validation, extraction, formatting, or threshold checks where identical inputs must produce identical outputs — always with exact invocation syntax in SKILL.md.",
+    "- DROP only via approved_drops: boilerplate explanations that modern models already handle reliably per Radar / Bare baseline.",
+  ].join("\n");
 
   const buildTrackPrompt = (track: string) => {
     const goal =
       track === "a"
-        ? "Track A (Quality Improvement + Lossless Diet): fix any dev benchmark failures/weak spots first, clarify ambiguous rules, move bulky reference material into references/ with explicit SKILL.md loading pointers, and trim redundant prose without dropping any capability."
-        : "Track B (Code-First Quality Redesign + Lossless Bundle): fix dev benchmark failures by turning deterministic validation/parsing/formatting rules into executable scripts/, keep reference material in references/ with explicit pointers, and keep SKILL.md sharp and minimal without dropping any capability.";
+        ? "Track A (Quality Improvement + Lossless references/ Split): fix dev failures first, keep short high-signal commands/spellings/warnings inside SKILL.md, move only bulky templates/tables/long explanations into references/ with explicit pointers, and trim redundant prose."
+        : "Track B (Code-First Redesign + Lossless Bundle): fix dev failures by moving deterministic parsing/validation/extraction/formatting logic into executable scripts/, keep short high-signal rules in SKILL.md with exact script commands, and move bulky reference material to references/ with explicit pointers.";
     return (
       `You are improving an AI agent skill so it can safely replace the current Champion (higher quality, zero regressions, 100% capability preservation, and lower always-loaded bloat).\n` +
       `Goal: ${goal}\n` +
       `Respond with RAW JSON ONLY matching:\n` +
       `{"schema_version": 1, "files": {"SKILL.md": "...", "references/guide.md": "... (optional)", "scripts/helper.mjs": "... (optional)"}}\n\n` +
+      `## Placement Rubric\n${placementRubric}\n\n` +
+      (radarBlock ? `## Latest AI Pattern Card (Radar — apply only where relevant without dropping required capabilities)\n${radarBlock}\n\n` : "") +
       `## Current Champion\n${championText}\n\n` +
       (devDiagnostics ? `## Dev Benchmark Failure Diagnostics (fix these first)\n${devDiagnostics}\n\n` : "") +
       (inventoryBlock ? `## Required Capability Inventory (Lossless Replacement)\n${inventoryBlock}\n\n` : "") +

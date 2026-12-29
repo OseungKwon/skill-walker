@@ -1,0 +1,27 @@
+# 3-axis radar research queries (~/.skill-walker/radar/queries.yaml)
+# Axes: practitioner (GitHub repos), official (model/tool docs), research (benchmarks/papers)
+
+- id: github-harnesses
+  axis: practitioner
+  query: "popular GitHub AI coding agent harness skills hooks middleware patterns 2026"
+  cadence: weekly
+
+- id: trending-skill-repos
+  axis: practitioner
+  query: "trending GitHub SKILL.md agent skills workflow memory security scanner 2026"
+  cadence: weekly
+
+- id: official-guides
+  axis: official
+  query: "Anthropic Claude Code OpenAI Codex Google Antigravity official agent skill prompt best practices 2026"
+  cadence: weekly
+
+- id: harness-research
+  axis: research
+  query: "AI agent harness optimization skill pruning holdout evaluation reward hacking benchmark 2026"
+  cadence: monthly
+
+- id: subtraction-radar
+  axis: research
+  query: "prompt engineering techniques no longer needed newer frontier LLM reasoning models simplification 2026"
+  cadence: monthly

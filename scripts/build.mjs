@@ -42,5 +42,8 @@ chmodSync(resolve(pluginSkillDir, "scripts/walker.mjs"), 0o755);
 if (existsSync(resolve(skillDir, "references"))) {
   cpSync(resolve(skillDir, "references"), resolve(pluginSkillDir, "references"), { recursive: true, force: true });
 }
+if (existsSync(resolve(skillDir, "templates"))) {
+  cpSync(resolve(skillDir, "templates"), resolve(pluginSkillDir, "templates"), { recursive: true, force: true });
+}
 
 console.log(`Built ${outFile} (v${pkg.version}) and synced to skill & Antigravity plugin`);

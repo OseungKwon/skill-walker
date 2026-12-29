@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "approved": false,
+  "approved_by": "",
+  "references": [],
+  "requirements": [
+    {
+      "id": "required-behavior",
+      "must": "Replace with observable behavior the user requires; do not freeze incidental implementation.",
+      "declaration_patterns": []
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+# Promptfoo Arena template for comparing Champion vs Bare vs Challengers.
+# Run via: python3 scripts/walker.py arena <name> --split holdout
+
+description: "skill-walker arena template"
+
+prompts:
+  - id: champion
+    label: "Champion (current)"
+    raw: "{{system_prompt}}\n\nTask:\n{{input}}"
+  - id: bare
+    label: "Bare (sleep-test baseline)"
+    raw: "{{input}}"
+
+providers:
+  - openai:gpt-4.1
+
+tests:
+  - vars:
+      input: "Example task input"
+      system_prompt: file://SKILL.md
+    assert:
+      - type: llm-rubric
+        value: "Matches the expected output accurately and concisely."

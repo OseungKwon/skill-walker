@@ -1,0 +1,9 @@
+# Holdout evaluation cases — IMMUTABLE TO OPTIMIZERS & CHALLENGERS.
+# Do NOT let Track A / Track B evolutionary agents read or modify this file.
+# Used solely by the Arena gate to prevent overfitting and reward hacking.
+
+- id: holdout-001
+  input: "Replace with an unseen test input"
+  expected: "Replace with the ground-truth expectation"
+  rubric: "Passes functional requirement without over-reliance on prompt scaffolding"
+  captured_reason: "Initial holdout template case"

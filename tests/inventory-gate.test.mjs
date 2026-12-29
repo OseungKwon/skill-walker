@@ -324,6 +324,14 @@ test("evolve injects dev benchmark failure diagnostics and lossless inventory ru
       "utf-8",
     );
 
+    // Save a radar pattern card
+    fs.mkdirSync(path.join(tmpHome, "radar", "patterns"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpHome, "radar", "patterns", "2026-12-29.md"),
+      "# Radar\nKeep deterministic regex validation inside scripts/.\n",
+      "utf-8",
+    );
+
     const ev = runWalker(["--home", tmpHome, "evolve", "improve-demo", "--tracks", "a,b", "--backend", "host"]);
     assert.equal(ev.status, 0, ev.stderr);
     const m = /Created host-agent evolve job:\s*(\S+)/.exec(ev.stdout);
@@ -334,6 +342,9 @@ test("evolve injects dev benchmark failure diagnostics and lossless inventory ru
     assert.equal(job.items.length, 2);
 
     for (const item of job.items) {
+      assert.match(item.prompt, /Placement Rubric/);
+      assert.match(item.prompt, /Latest AI Pattern Card/);
+      assert.match(item.prompt, /Keep deterministic regex validation inside scripts/);
       assert.match(item.prompt, /Dev Benchmark Failure Diagnostics/);
       assert.match(item.prompt, /dev-002/);
       assert.match(item.prompt, /openPanelOnActionIconClick/);

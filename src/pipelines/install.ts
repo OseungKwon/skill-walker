@@ -119,6 +119,10 @@ function copySkillPayload(skillDir: string, walkerBundle: string, destSkillDir: 
   if (isDir(refsDir)) {
     fs.cpSync(refsDir, path.join(destSkillDir, "references"), { recursive: true, force: true });
   }
+  const templatesDir = path.join(skillDir, "templates");
+  if (isDir(templatesDir)) {
+    fs.cpSync(templatesDir, path.join(destSkillDir, "templates"), { recursive: true, force: true });
+  }
 }
 
 function removePathIfExists(targetPath: string): boolean {

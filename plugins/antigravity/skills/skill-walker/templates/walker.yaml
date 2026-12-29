@@ -1,0 +1,30 @@
+# Example skill-walker configuration (copy to ~/.skill-walker/walker.yaml)
+
+default_engine: cli
+default_cli: auto  # auto (현재 실행 환경 자동 감지) | claude | codex | antigravity
+fallback_cli: ""   # optional fallback when running outside an agent host (claude|codex|antigravity)
+default_model: ""  # optional override passed to CLI (e.g. gemini-3-flash, gpt-5)
+default_provider: openai:gpt-4.1
+bare_model: openai:gpt-4.1
+stale_days: 14
+
+budget:
+  # Token/tool/time ceilings live in each asset meta.yaml budget.
+  max_runs_per_arena: 40
+
+paths:
+  assets: assets
+  radar: radar
+  reports: reports
+
+arena:
+  default_split: holdout
+  candidates:
+    - champion
+    - bare
+    - challenger_a
+    - challenger_b
+
+# Optional independent judge. Empty values reuse each generation backend/model.
+judge_cli: ""
+judge_model: ""
