@@ -1,6 +1,6 @@
 {
   "name": "skill-walker",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "don't sleep. use skill-walker. Keep your evals. Delete your prompts.",
   "license": "MIT",
   "type": "module",

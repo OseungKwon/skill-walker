@@ -1,5 +1,5 @@
 {
   "name": "skill-walker",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "에이전트 스킬 포트폴리오 건강검진, 기본 AI 대비 효과 검증, 비대화·중복·충돌 정리 및 BRIEFING.md 승인 워크플로우."
 }
